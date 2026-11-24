@@ -321,12 +321,13 @@ function resolveIcon(): string | undefined {
   const resourcesDir = process.resourcesPath;
   const candidates = isMac
     ? [
+        // Loading the base filename includes its @2x and @4x representations.
+        path.join(resourcesDir, "installer", "tray-icon-macTemplate.png"),
         path.join(resourcesDir, "installer", "tray-icon-macTemplate@4x.png"),
         path.join(resourcesDir, "installer", "tray-icon-macTemplate@2x.png"),
-        path.join(resourcesDir, "installer", "tray-icon-macTemplate.png"),
+        path.join(__dirname, "..", "installer", "tray-icon-macTemplate.png"),
         path.join(__dirname, "..", "installer", "tray-icon-macTemplate@4x.png"),
         path.join(__dirname, "..", "installer", "tray-icon-macTemplate@2x.png"),
-        path.join(__dirname, "..", "installer", "tray-icon-macTemplate.png"),
         path.join(__dirname, "..", "icon.ico"),
         path.join(__dirname, "..", "installer", "light.ico"),
       ]
