@@ -118,6 +118,8 @@ enum HTTPAndHookTests {
         let claudeText = try String(contentsOf: claudeDir.appendingPathComponent("settings.json"), encoding: .utf8)
         try expect(claudeText.contains("/usr/local/bin/my-custom-hook"))
         try expect(claudeText.contains("light-hook"))
+        try expect(claudeText.contains("SubagentStart"))
+        try expect(claudeText.contains("SubagentStop"))
 
         try expectEqual(try FileManager.default.destinationOfSymbolicLink(atPath: settings.path), "../tracked-settings.json")
         try expectEqual(try String(contentsOf: tracked, encoding: .utf8), claudeText)

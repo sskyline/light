@@ -71,6 +71,8 @@ public enum HookInstaller {
         HookSpec(event: "PermissionRequest", arg: "approval_request", matcher: "*"),
         HookSpec(event: "PermissionDenied", arg: "auto_approval_failed", matcher: "*"),
         HookSpec(event: "PostToolUse", arg: "tool_result", matcher: "*"),
+        HookSpec(event: "SubagentStart", arg: "subagent_start"),
+        HookSpec(event: "SubagentStop", arg: "subagent_stop"),
         HookSpec(event: "Stop", arg: "stop")
     ]
 

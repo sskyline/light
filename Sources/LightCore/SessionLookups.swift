@@ -187,6 +187,174 @@ public struct AntigravityConversationInfo: Sendable {
     }
 }
 
+/// Local hierarchy metadata for Codex threads read from `state_5.sqlite`.
+public struct CodexThreadInfo: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case root
+        case subagent(rootParentId: String, name: String?)
+        case internalOther
+    }
+
+    public var title: String?
+    public var kind: Kind
+    public var relationshipKnown: Bool
+
+    public init(title: String? = nil, kind: Kind = .root, relationshipKnown: Bool = false) {
+        self.title = title
+        self.kind = kind
+        self.relationshipKnown = relationshipKnown
+    }
+
+    public static func read(
+        threadId: String,
+        codexHome: String = AgentConfigPaths.resolve().codexDir
+    ) -> Self {
+        let indexTitle = SessionTitles.readCodexThreadTitle(threadId: threadId, codexHome: codexHome)
+        guard Validation.isSessionUUID(threadId) else {
+            return Self(title: indexTitle, kind: .root, relationshipKnown: false)
+        }
+        let dbPath = (codexHome as NSString).appendingPathComponent("state_5.sqlite")
+        guard FileManager.default.fileExists(atPath: dbPath) else {
+            return Self(title: indexTitle, kind: .root, relationshipKnown: false)
+        }
+        var db: OpaquePointer?
+        let rc = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
+        guard rc == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return Self(title: indexTitle, kind: .root, relationshipKnown: false)
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 1000)
+
+        var columns = Set<String>()
+        do {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "PRAGMA table_info(threads)", -1, &stmt, nil) == SQLITE_OK, let stmt {
+                defer { sqlite3_finalize(stmt) }
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    if let namePtr = sqlite3_column_text(stmt, 1) {
+                        columns.insert(String(cString: namePtr))
+                    }
+                }
+            }
+        }
+        guard columns.contains("id") else {
+            return Self(title: indexTitle, kind: .root, relationshipKnown: false)
+        }
+
+        let wanted = ["source", "attached_thread_parent_id", "agent_nickname", "agent_role", "agent_path", "title"]
+        let selectList = wanted.map { columns.contains($0) ? $0 : "NULL AS \($0)" }.joined(separator: ", ")
+        let sql = "SELECT \(selectList) FROM threads WHERE id = ?1 OR lower(id) = ?2 LIMIT 1"
+
+        struct ThreadRow {
+            var source: String?
+            var attachedParentId: String?
+            var nickname: String?
+            var role: String?
+            var path: String?
+            var title: String?
+        }
+
+        func readRow(_ id: String) -> ThreadRow? {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            let lower = id.lowercased()
+            sqlite3_bind_text(stmt, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            sqlite3_bind_text(stmt, 2, lower, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+            func col(_ idx: Int32) -> String? {
+                guard let ptr = sqlite3_column_text(stmt, idx) else { return nil }
+                let s = String(cString: ptr).trimmingCharacters(in: .whitespacesAndNewlines)
+                return s.isEmpty ? nil : s
+            }
+            return ThreadRow(
+                source: col(0),
+                attachedParentId: col(1),
+                nickname: col(2),
+                role: col(3),
+                path: col(4),
+                title: col(5)
+            )
+        }
+
+        func parseParentAndMeta(_ row: ThreadRow) -> (parentId: String?, isInternalOther: Bool, name: String?) {
+            var parentId: String?
+            var isInternalOther = false
+            var nickname = row.nickname
+            var role = row.role
+            var path = row.path
+
+            if let source = row.source,
+               let data = source.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let subagent = obj["subagent"] as? [String: Any] {
+                    if let spawn = subagent["thread_spawn"] as? [String: Any] {
+                        if let pid = (spawn["parent_thread_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !pid.isEmpty {
+                            parentId = pid
+                        }
+                        if nickname == nil, let n = spawn["agent_nickname"] as? String { nickname = n }
+                        if role == nil, let r = spawn["agent_role"] as? String { role = r }
+                        if path == nil, let p = spawn["agent_path"] as? String { path = p }
+                    } else if subagent["other"] != nil {
+                        isInternalOther = true
+                    }
+                } else if obj["subagent"] is String {
+                    // Externally-tagged unit variants such as {"subagent": "review"} or {"subagent": "compact"}.
+                    isInternalOther = true
+                }
+            }
+            if parentId == nil {
+                parentId = row.attachedParentId
+            }
+            if let pid = parentId?.trimmingCharacters(in: .whitespacesAndNewlines), Validation.isSessionUUID(pid) {
+                parentId = pid.lowercased()
+            } else {
+                parentId = nil
+            }
+            let leaf = path?
+                .split(separator: "/")
+                .last
+                .map(String.init)
+            let name = Validation.sanitizeSubagentName(nickname)
+                ?? Validation.sanitizeSubagentName(role)
+                ?? Validation.sanitizeSubagentName(leaf)
+            return (parentId, isInternalOther, name)
+        }
+
+        let normalizedId = threadId.lowercased()
+        guard let row = readRow(threadId) else {
+            return Self(title: indexTitle, kind: .root, relationshipKnown: false)
+        }
+
+        let parsed = parseParentAndMeta(row)
+        if let firstParent = parsed.parentId, firstParent != normalizedId {
+            var root = firstParent
+            var visited: Set<String> = [normalizedId, firstParent]
+            for _ in 0..<8 {
+                guard let parentRow = readRow(root),
+                      let nextParent = parseParentAndMeta(parentRow).parentId,
+                      visited.insert(nextParent).inserted else {
+                    break
+                }
+                root = nextParent
+            }
+            return Self(
+                title: indexTitle ?? row.title,
+                kind: .subagent(rootParentId: root, name: parsed.name),
+                relationshipKnown: true
+            )
+        }
+
+        if parsed.isInternalOther {
+            return Self(title: indexTitle ?? row.title, kind: .internalOther, relationshipKnown: true)
+        }
+
+        return Self(title: indexTitle ?? row.title, kind: .root, relationshipKnown: true)
+    }
+}
+
 public final class ClaudeDesktopLookup: @unchecked Sendable {
     private let appSupport: String
     private let lock = NSLock()

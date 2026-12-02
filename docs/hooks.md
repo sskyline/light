@@ -27,3 +27,9 @@ printf '%s' '{"session_id":"hook-check"}' | ./release/macos/Light.app/Contents/M
 ```
 
 如果使用自定义端口，应用和 Hook 进程都需要设置相同的 `LIGHT_PORT`。三个适配器的日志位于系统临时目录，文件名分别是 `light-hook.log`、`light-codex-hook.log` 和 `light-antigravity-hook.log`。
+
+## 子 Agent 聚合说明
+
+- **Claude Code**：执行「接入 Hooks」时会自动注册 `SubagentStart` 和 `SubagentStop` 事件；`light-hook` 会同步提取 `agent_id` 与 `agent_type`，将后台子代理聚合并展示在主会话任务进展的「子代理」折叠行中（默认折叠），不再污染主会话最近工具轨迹。
+- **Codex**：自动读取 `~/.codex/state_5.sqlite` 的 `threads` 表（`source` JSON 中的 `subagent.thread_spawn` 与 `attached_thread_parent_id`），将多代理子线程归并到根会话名下，不增加胶囊并发计数。
+

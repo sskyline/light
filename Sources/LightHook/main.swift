@@ -219,12 +219,15 @@ enum LightHookMain {
             "PermissionRequest": "approval_request",
             "permission_request": "approval_request",
             "PostToolUse": "tool_result",
-            "post_tool_use": "tool_result"
+            "post_tool_use": "tool_result",
+            "SubagentStart": "subagent_start",
+            "SubagentStop": "subagent_stop"
         ]
         let type = typeMap[rawType] ?? rawType
         let valid: Set<String> = [
             "user_prompt", "tool_use", "approval_request", "auto_approval_failed",
-            "tool_result", "stop", "notification", "error", "session_start", "session_end"
+            "tool_result", "stop", "notification", "error", "session_start", "session_end",
+            "subagent_start", "subagent_stop"
         ]
         rotatedLog(fileName: "light-hook.log", message: "invoked type=\(type) raw=\(rawType) pid=\(ProcessInfo.processInfo.processIdentifier) cwd=\(FileManager.default.currentDirectoryPath)")
         guard valid.contains(type) else {
@@ -242,9 +245,22 @@ enum LightHookMain {
             return obj
         }()
 
-        let sessionId = parsed["session_id"] as? String
+        func firstNonEmpty(_ keys: [String]) -> String? {
+            for key in keys {
+                if let value = parsed[key] as? String {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+            return nil
+        }
+
+        let sessionId = firstNonEmpty(["session_id"])
+        let subagentId = firstNonEmpty(["agent_id", "subagent_id"])
+        let subagentName = firstNonEmpty(["agent_type", "subagent_type", "agent_name"])
         let tool = parsed["tool_name"] as? String
         var message: String?
+        var isInternalPrompt = false
 
         if type == "auto_approval_failed" {
             message = parsed["reason"] as? String
@@ -264,7 +280,12 @@ enum LightHookMain {
                 }
             }
             if message == nil, let prompt = parsed["prompt"] as? String {
-                message = prompt
+                let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                if type == "user_prompt" && (trimmedPrompt.hasPrefix("<agent-message") || trimmedPrompt.hasPrefix("<task-notification")) {
+                    isInternalPrompt = true
+                } else {
+                    message = prompt
+                }
             } else if message == nil, let msg = parsed["message"] as? String {
                 message = msg
             }
@@ -280,6 +301,11 @@ enum LightHookMain {
             "timestamp": nowISO()
         ]
         if let sessionId { payload["sessionId"] = sessionId }
+        if let subagentId { payload["subagentId"] = subagentId }
+        if let subagentName, let summary = claudeSummary(subagentName, maxCharacters: 60) {
+            payload["subagentName"] = summary
+        }
+        if isInternalPrompt { payload["internalPrompt"] = true }
         if let terminal = detectTerminal() { payload["terminal"] = terminal } else { payload["terminal"] = NSNull() }
         if let tool = claudeSummary(tool, maxCharacters: 80) { payload["tool"] = tool }
         if let callId = parsed["tool_use_id"] as? String { payload["toolCallId"] = callId }
@@ -319,6 +345,43 @@ enum LightHookMain {
             cur = d[key]
         }
         return cur as? String
+    }
+
+    private static func codexMetadataString(_ parsed: [String: Any], keys: [String]) -> String? {
+        var containers: [[String: Any]] = [parsed]
+        if let sub = parsed["subagent"] as? [String: Any] {
+            containers.append(sub)
+            if let spawn = sub["thread_spawn"] as? [String: Any] {
+                containers.append(spawn)
+            }
+        }
+        let sourceObj: [String: Any]? = {
+            if let dict = parsed["source"] as? [String: Any] { return dict }
+            if let str = parsed["source"] as? String,
+               let data = str.data(using: .utf8),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return dict
+            }
+            return nil
+        }()
+        if let sub = sourceObj?["subagent"] as? [String: Any] {
+            containers.append(sub)
+            if let spawn = sub["thread_spawn"] as? [String: Any] {
+                containers.append(spawn)
+            }
+        }
+
+        // Check each key in priority order across metadata containers so a higher-priority
+        // nested key (e.g. agent_nickname) beats a lower-priority top-level key (e.g. agent_type).
+        for key in keys {
+            for dict in containers {
+                if let str = dict[key] as? String {
+                    let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+        }
+        return nil
     }
 
     private static func pruneStaleSuggestionMarkers() {
@@ -382,7 +445,8 @@ enum LightHookMain {
             "PostToolUse": "tool_result", "tool_result": "tool_result",
             "PermissionRequest": "approval_request", "approval_request": "approval_request",
             "PreCompact": "notification", "PostCompact": "notification",
-            "SubagentStart": "notification", "SubagentStop": "notification",
+            "SubagentStart": "subagent_start", "subagent_start": "subagent_start",
+            "SubagentStop": "subagent_stop", "subagent_stop": "subagent_stop",
             "Stop": "stop", "stop": "stop",
             "Interrupt": "interrupt", "interrupt": "interrupt",
             "error": "error", "notification": "notification"
@@ -409,9 +473,19 @@ enum LightHookMain {
         }()
 
         let env = ProcessInfo.processInfo.environment
-        let sessionId = (env["LIGHT_CODEX_SESSION_ID"]?.isEmpty == false)
-            ? env["LIGHT_CODEX_SESSION_ID"]
-            : findStringByKey(parsed, keys: ["session_id", "sessionId", "thread_id", "threadId", "conversation_id", "conversationId"])
+        let payloadSessionId: String? = {
+            for key in ["session_id", "sessionId", "thread_id", "threadId", "conversation_id", "conversationId"] {
+                if let str = parsed[key] as? String {
+                    let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+            return nil
+        }()
+        let envSessionId = env["LIGHT_CODEX_SESSION_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sessionId = payloadSessionId
+            ?? (envSessionId?.isEmpty == false ? envSessionId : nil)
+            ?? findStringByKey(parsed, keys: ["session_id", "sessionId", "thread_id", "threadId", "conversation_id", "conversationId"])
 
         if ignoreCodexSuggestionTurn(type: type, parsed: parsed, sessionId: sessionId) {
             rotatedLog(fileName: "light-codex-hook.log", message: "ignored event=\(hookEvent) reason=app_generated_suggestion")
@@ -459,6 +533,11 @@ enum LightHookMain {
         let parsedCwd = (parsed["cwd"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cwd = (parsedCwd?.isEmpty == false) ? parsedCwd! : FileManager.default.currentDirectoryPath
 
+        let parentSessionId = codexMetadataString(parsed, keys: ["parent_thread_id", "parentThreadId", "parent_session_id", "parentSessionId", "attached_thread_parent_id"])
+        let subagentId = codexMetadataString(parsed, keys: ["agent_id", "agentId", "subagent_id", "subagentId"])
+        let rawSubagentName = codexMetadataString(parsed, keys: ["agent_nickname", "agentNickname", "agent_role", "agentRole", "subagent_type", "subagentType", "agent_type", "agentType"])
+        let subagentName = rawSubagentName ?? codexMetadataString(parsed, keys: ["agent_path", "agentPath"])?.split(separator: "/").last.map(String.init)
+
         var payload: [String: Any] = [
             "agent": "codex",
             "cwd": cwd,
@@ -467,6 +546,9 @@ enum LightHookMain {
         ]
         if let terminal = detectTerminal() { payload["terminal"] = terminal } else { payload["terminal"] = NSNull() }
         if let sessionId { payload["sessionId"] = sessionId }
+        if let parentSessionId { payload["parentSessionId"] = parentSessionId }
+        if let subagentId { payload["subagentId"] = subagentId }
+        if let subagentName = truncate(subagentName, max: 60) { payload["subagentName"] = subagentName }
         if let turnId = parsed["turn_id"] as? String { payload["turnId"] = turnId }
         if let tool = truncate(tool, max: 80) { payload["tool"] = tool }
         if let callId = (parsed["tool_use_id"] as? String) ?? (parsed["call_id"] as? String) {

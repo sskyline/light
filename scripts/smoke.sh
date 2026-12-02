@@ -30,11 +30,18 @@ echo "==> Launching Light.app in --smoke-test mode..."
 export LIGHT_PORT=0 LIGHT_DATA_DIR="${TMP_DIR}/data" LIGHT_TEST_HOME="${TMP_DIR}/home"
 export LIGHT_TEST_GROUP_PARENT="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export LIGHT_TEST_GROUP_CHILD="$(uuidgen | tr '[:upper:]' '[:lower:]')"
-mkdir -p "${LIGHT_TEST_HOME}/.gemini/antigravity"
+export LIGHT_TEST_CODEX_PARENT="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export LIGHT_TEST_CODEX_CHILD="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+mkdir -p "${LIGHT_TEST_HOME}/.gemini/antigravity" "${LIGHT_TEST_HOME}/.codex"
 sqlite3 "${LIGHT_TEST_HOME}/.gemini/antigravity/conversation_summaries.db" <<SQL
 CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT);
 INSERT INTO conversation_summaries VALUES ('${LIGHT_TEST_GROUP_PARENT}', '主对话', NULL),
                                           ('${LIGHT_TEST_GROUP_CHILD}', '追问', '${LIGHT_TEST_GROUP_PARENT}');
+SQL
+sqlite3 "${LIGHT_TEST_HOME}/.codex/state_5.sqlite" <<SQL
+CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT NOT NULL, agent_nickname TEXT, agent_role TEXT, agent_path TEXT, attached_thread_parent_id TEXT);
+INSERT INTO threads VALUES ('${LIGHT_TEST_CODEX_PARENT}', 'cli', 'Codex 主任务', NULL, NULL, NULL, NULL),
+                           ('${LIGHT_TEST_CODEX_CHILD}', '{"subagent":{"thread_spawn":{"parent_thread_id":"${LIGHT_TEST_CODEX_PARENT}","depth":1,"agent_nickname":"Euler","agent_role":"explorer"}}}', 'Explore', 'Euler', 'explorer', '/root/euler', NULL);
 SQL
 "${APP_BIN}" --smoke-test >"${OUT_LOG}" 2>"${ERR_LOG}" &
 APP_PID=$!

@@ -2,6 +2,7 @@
 
 - [开发与运行](../README.md)
 - [Hook 接入与排障](hooks.md)
+- [子 Agent 并发聚合 PRD](subagents-prd.md)
 
 ## 历史版本
 

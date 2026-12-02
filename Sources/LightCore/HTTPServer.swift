@@ -365,7 +365,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
                     return
                 }
 
-                for field in ["sessionId", "tool", "toolTarget", "toolCallId", "message", "timestamp"] {
+                for field in ["sessionId", "parentSessionId", "subagentId", "subagentName", "tool", "toolTarget", "toolCallId", "message", "timestamp"] {
                     if let val = bodyObj[field], !(val is NSNull), !(val is String) {
                         throw NavigationError("invalid \(field)")
                     }
@@ -383,6 +383,9 @@ public final class LocalHTTPServer: @unchecked Sendable {
                     agent: agent,
                     type: type,
                     sessionId: bodyObj["sessionId"] as? String,
+                    parentSessionId: bodyObj["parentSessionId"] as? String,
+                    subagentId: bodyObj["subagentId"] as? String,
+                    subagentName: bodyObj["subagentName"] as? String,
                     turnId: bodyObj["turnId"] as? String,
                     cwd: bodyObj["cwd"] as? String,
                     terminal: terminalPayload,
@@ -392,7 +395,8 @@ public final class LocalHTTPServer: @unchecked Sendable {
                     toolCallId: bodyObj["toolCallId"] as? String,
                     message: bodyObj["message"] as? String,
                     timestamp: bodyObj["timestamp"] as? String,
-                    autoApprovalFailed: (bodyObj["autoApprovalFailed"] as? Bool) == true
+                    autoApprovalFailed: (bodyObj["autoApprovalFailed"] as? Bool) == true,
+                    isInternalPrompt: (bodyObj["internalPrompt"] as? Bool) == true
                 )
 
                 let ingested = store.ingest(rawEvent)

@@ -33,6 +33,7 @@ struct LightTestRunner {
     static func main() {
         let cases: [(String, () throws -> Void)] =
             SessionGroupTests.allTests +
+            SubagentTests.allTests +
             StateStoreTests.allTests +
             PinRegressionTests.allTests +
             PanelPlacementTests.allTests +

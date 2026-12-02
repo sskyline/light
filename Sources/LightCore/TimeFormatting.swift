@@ -19,6 +19,16 @@ public enum TimeFormatting {
         }
     }
 
+    public static func subagentDuration(_ subagent: SubagentState, now: Date) -> String {
+        if subagent.isRunning {
+            return panelDuration(from: subagent.startedAt, now: now)
+        }
+        guard let endIso = subagent.endedAt, let endDate = ISO8601Date.parse(endIso) else {
+            return ""
+        }
+        return panelDuration(from: subagent.startedAt, now: endDate)
+    }
+
     private static func panelDuration(from iso: String?, now: Date) -> String {
         guard let iso, let start = ISO8601Date.parse(iso) else { return "" }
         let s = Int(now.timeIntervalSince(start))

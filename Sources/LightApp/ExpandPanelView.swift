@@ -59,10 +59,12 @@ struct ExpandPanelView: View {
 
     private var hasClearableEvents: Bool {
         vm.visibleSessions.contains { session in
-            session.recent.contains { event in
+            let hasEvents = session.recent.contains { event in
                 guard let aid = event.approvalId else { return true }
                 return !(session.unreadApprovals?.contains(where: { $0.approvalId == aid }) ?? false)
             }
+            let hasFinishedSubagents = session.subagents?.contains(where: { !$0.isRunning }) == true
+            return hasEvents || hasFinishedSubagents
         }
     }
 
@@ -122,7 +124,7 @@ struct ExpandPanelView: View {
                         }
                     }
 
-                    if vm.visibleSessions.isEmpty {
+                    if vm.sessionGroups.isEmpty {
                         Text("暂无活动会话")
                             .font(.system(size: 12))
                             .foregroundStyle(LightTheme.textDim)
@@ -212,23 +214,62 @@ private struct DiagnosticsIconButton: View {
 }
 
 private struct SessionGroupView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var vm: LightViewModel
     let group: SessionGroup
+    private var showOlderChildrenState = SwiftUI.State(initialValue: false)
+    private var showOlderChildren: Bool {
+        get { showOlderChildrenState.wrappedValue }
+        nonmutating set { showOlderChildrenState.wrappedValue = newValue }
+    }
 
     var body: some View {
         let selected = vm.expandedSessionKey
         let expanded = selected == group.id || group.children.contains { $0.key == selected }
+        let activeChildren = group.children.filter { $0.status != .idle }
+        let idleChildren = group.children.filter { $0.status == .idle }
+        let shouldFoldOlder = idleChildren.count > 3
+        let visibleChildren: [SessionState] = {
+            guard shouldFoldOlder && !showOlderChildren else { return group.children }
+            var list = activeChildren + Array(idleChildren.prefix(2))
+            if let selected,
+               let selectedIdle = idleChildren.dropFirst(2).first(where: { $0.key == selected }) {
+                list.append(selectedIdle)
+            }
+            return list
+        }()
+        let hiddenCount = max(0, group.children.count - visibleChildren.count)
+
         VStack(alignment: .leading, spacing: 6) {
             SessionRowView(vm: vm, session: group.root, expanded: expanded,
                            group: group.children.isEmpty ? nil : group) {
                 vm.pickedSession = expanded ? "__none__" : group.id
             }
             if expanded {
-                ForEach(group.children) { child in
+                ForEach(visibleChildren) { child in
                     SessionRowView(vm: vm, session: child, expanded: selected == child.key) {
                         vm.pickedSession = selected == child.key ? group.id : child.key
                     }
                     .padding(.leading, 14)
+                }
+                if shouldFoldOlder {
+                    Button {
+                        showOlderChildren.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8, weight: .semibold))
+                                .rotationEffect(.degrees(showOlderChildren ? 90 : 0))
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: showOlderChildren)
+                            Text(showOlderChildren ? "收起历史追问" : "还有 \(hiddenCount) 条历史追问")
+                                .font(.system(size: 11))
+                            Spacer()
+                        }
+                        .foregroundStyle(LightTheme.textDim)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .padding(.leading, 20)
                 }
             }
         }
@@ -261,6 +302,12 @@ private struct SessionRowView: View {
         case .done: return "刚完成"
         case .error: return "出错"
         }
+    }
+
+    private var runningSubagentSuffix: String? {
+        guard (activity.status == .working || activity.status == .waiting),
+              activity.activeSubagentCount > 0 else { return nil }
+        return "（\(activity.activeSubagentCount) 子代理）"
     }
 
     private var statusColor: Color {
@@ -365,6 +412,12 @@ private struct SessionRowView: View {
                                             .foregroundStyle(statusColor)
                                             .lineLimit(1)
                                             .truncationMode(.tail)
+                                        if let suffix = runningSubagentSuffix {
+                                            Text(suffix)
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(statusColor.opacity(0.9))
+                                                .fixedSize()
+                                        }
                                     }
 
                                     if !timeLabel.isEmpty {
@@ -464,6 +517,8 @@ private struct SessionRowView: View {
                 TaskProgressView(
                     recent: session.recent,
                     unread: session.unreadApprovals ?? [],
+                    subagents: session.subagents ?? [],
+                    now: vm.now,
                     onRead: { id in
                         vm.acknowledgeApproval(sessionKey: session.key, approvalId: id)
                     }
@@ -478,10 +533,13 @@ private struct SessionRowView: View {
 private struct TaskProgressView: View {
     let recent: [LightEvent]
     let unread: [LightEvent]
+    let subagents: [SubagentState]
+    let now: Date
     let onRead: (Int) -> Void
 
     private var inspectedState = SwiftUI.State<LightEvent?>(initialValue: nil)
     private var expandedEntryIdState = SwiftUI.State<String?>(initialValue: nil)
+    private var subagentsExpandedState = SwiftUI.State<Bool>(initialValue: false)
     private var inspected: LightEvent? {
         get { inspectedState.wrappedValue }
         nonmutating set { inspectedState.wrappedValue = newValue }
@@ -490,16 +548,30 @@ private struct TaskProgressView: View {
         get { expandedEntryIdState.wrappedValue }
         nonmutating set { expandedEntryIdState.wrappedValue = newValue }
     }
+    private var subagentsExpanded: Bool {
+        get { subagentsExpandedState.wrappedValue }
+        nonmutating set { subagentsExpandedState.wrappedValue = newValue }
+    }
 
     var body: some View {
         let visible = ProgressOrder.selectVisibleProgressEvents(recent: recent, unread: unread, inspected: inspected)
-        if visible.isEmpty {
+        if visible.isEmpty && subagents.isEmpty {
             Text("暂无任务进展")
                 .font(.system(size: 11))
                 .foregroundStyle(LightTheme.textDim)
         } else {
             let entries = ToolActivity.toProgressEntries(visible)
             VStack(alignment: .leading, spacing: 0) {
+                if !subagents.isEmpty {
+                    SubagentsProgressRow(
+                        subagents: subagents,
+                        now: now,
+                        isLast: entries.isEmpty,
+                        expanded: subagentsExpanded
+                    ) {
+                        subagentsExpanded.toggle()
+                    }
+                }
                 ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
                     ProgressEntryRow(
                         entry: entry,
@@ -523,6 +595,290 @@ private struct TaskProgressView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct SubagentsProgressRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let subagents: [SubagentState]
+    let now: Date
+    let isLast: Bool
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    private var accent: Color? {
+        if subagents.contains(where: { $0.status == .error }) { return LightTheme.error }
+        if subagents.contains(where: { $0.status == .autoApprovalFailed }) { return LightTheme.approval }
+        return nil
+    }
+
+    private var summaryText: String {
+        let failed = subagents.filter(\.isFailure).count
+        let running = subagents.filter(\.isRunning).count
+        let done = subagents.count - failed - running
+        if failed > 0 {
+            var parts = ["\(failed) 异常"]
+            if running > 0 { parts.append("\(running) 运行中") }
+            else if done > 0 { parts.append("\(done) 已完成") }
+            return parts.joined(separator: "，")
+        }
+        if running > 0 && done > 0 {
+            return "\(running) 运行中，\(done) 已完成"
+        }
+        if running > 0 {
+            return "\(running) 运行中"
+        }
+        return "已完成 \(done) 个"
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(spacing: 0) {
+                Circle()
+                    .fill(accent ?? LightTheme.surface)
+                    .overlay(Circle().strokeBorder(accent ?? LightTheme.textDim, lineWidth: 1))
+                    .frame(width: 6, height: 6)
+                    .padding(.top, 9)
+
+                if !isLast {
+                    Rectangle()
+                        .fill(LightTheme.hairline)
+                        .frame(width: 1)
+                        .frame(maxHeight: .infinity)
+                }
+            }
+            .frame(width: 8)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Button(action: onToggle) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("子代理")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(accent ?? LightTheme.text)
+                        Text("· \(summaryText)")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(accent ?? LightTheme.textDim)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(LightTheme.textDim)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: expanded)
+                            .frame(width: 8)
+                    }
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("subagents-group")
+
+                if expanded {
+                    SubagentsListView(subagents: subagents, now: now)
+                        .padding(.bottom, 6)
+                }
+            }
+        }
+    }
+}
+
+private struct SubagentsListView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let subagents: [SubagentState]
+    let now: Date
+
+    private var showCompletedState = SwiftUI.State(initialValue: false)
+    private var openFailureIdState = SwiftUI.State<String?>(initialValue: nil)
+    private var showCompleted: Bool {
+        get { showCompletedState.wrappedValue }
+        nonmutating set { showCompletedState.wrappedValue = newValue }
+    }
+    private var openFailureId: String? {
+        get { openFailureIdState.wrappedValue }
+        nonmutating set { openFailureIdState.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        let priorityItems = subagents.filter { $0.isFailure || $0.isRunning }
+        let completedItems = subagents.filter { !$0.isFailure && !$0.isRunning }
+        let foldCompleted = completedItems.count > 3
+
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(priorityItems.enumerated()), id: \.element.id) { idx, sub in
+                if idx > 0 {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.05))
+                        .frame(height: 1)
+                }
+                subagentRow(sub)
+            }
+
+            if !completedItems.isEmpty {
+                if !priorityItems.isEmpty {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.05))
+                        .frame(height: 1)
+                }
+
+                if foldCompleted {
+                    Button {
+                        showCompleted.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("已完成 \(completedItems.count) 个子代理")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(LightTheme.textDim)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(LightTheme.textDim)
+                                .rotationEffect(.degrees(showCompleted ? 90 : 0))
+                                .animation(reduceMotion ? nil : .easeInOut(duration: 0.14), value: showCompleted)
+                                .frame(width: 7)
+                        }
+                        .padding(.vertical, 5)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("subagents-completed-toggle")
+
+                    if showCompleted {
+                        ForEach(Array(completedItems.enumerated()), id: \.element.id) { _, sub in
+                            Rectangle()
+                                .fill(Color.white.opacity(0.04))
+                                .frame(height: 1)
+                            subagentRow(sub)
+                        }
+                    }
+                } else {
+                    ForEach(Array(completedItems.enumerated()), id: \.element.id) { idx, sub in
+                        if idx > 0 {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.05))
+                                .frame(height: 1)
+                        }
+                        subagentRow(sub)
+                    }
+                }
+            }
+        }
+        .padding(.leading, 6)
+    }
+
+    @ViewBuilder
+    private func subagentRow(_ sub: SubagentState) -> some View {
+        let displayName = sub.name ?? "子代理"
+        let duration = TimeFormatting.subagentDuration(sub, now: now)
+
+        if sub.isFailure {
+            let color = sub.status == .error ? LightTheme.error : LightTheme.approval
+            let statusWord = sub.status == .error ? "出错" : "自动审批失败"
+            let hasDetail = sub.message?.isEmpty == false
+            let isOpen = openFailureId == sub.id
+            let ts = ISO8601Date.formatClockTime(sub.endedAt ?? sub.lastEventAt)
+
+            let header = HStack(spacing: 5) {
+                StatusMarkView(status: sub.status)
+                Text(displayName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(statusWord)
+                    .font(.system(size: 11))
+                    .foregroundStyle(color)
+                    .fixedSize()
+                if !ts.isEmpty {
+                    Text(ts)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(LightTheme.textDim)
+                        .fixedSize()
+                }
+                if hasDetail {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(LightTheme.textMuted)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: isOpen)
+                }
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                if hasDetail {
+                    Button {
+                        openFailureId = isOpen ? nil : sub.id
+                    } label: {
+                        header
+                    }
+                } else {
+                    header
+                }
+
+                if let msg = sub.message, !msg.isEmpty {
+                    Text(msg)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(LightTheme.textDim)
+                        .lineLimit(isOpen ? nil : 2)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 15)
+                        .padding(.bottom, 4)
+                }
+            }
+        } else if sub.isRunning {
+            let action = sub.currentAction ?? "工作中"
+            HStack(spacing: 5) {
+                Text(displayName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LightTheme.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(0.6)
+                Text("·")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightTheme.textMuted)
+                    .fixedSize()
+                Text(action)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LightTheme.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(0.4)
+                Spacer(minLength: 4)
+                if !duration.isEmpty {
+                    Text(duration)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(LightTheme.textDim)
+                        .fixedSize()
+                }
+            }
+            .padding(.vertical, 5)
+        } else {
+            HStack(spacing: 5) {
+                Text(displayName)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LightTheme.textDim)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text("已完成")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightTheme.textMuted)
+                    .fixedSize()
+                if !duration.isEmpty {
+                    Text("·")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LightTheme.textMuted)
+                    Text(duration)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(LightTheme.textMuted)
+                        .fixedSize()
+                }
+            }
+            .padding(.vertical, 4)
         }
     }
 }

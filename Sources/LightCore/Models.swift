@@ -66,6 +66,8 @@ public enum EventType: String, Codable, Hashable, Sendable {
     case interrupt
     case notification
     case error
+    case subagentStart = "subagent_start"
+    case subagentStop = "subagent_stop"
 
     public var displayLabel: String {
         switch self {
@@ -80,6 +82,8 @@ public enum EventType: String, Codable, Hashable, Sendable {
         case .interrupt: return "已中断"
         case .notification: return "通知"
         case .error: return "出错"
+        case .subagentStart: return "子代理启动"
+        case .subagentStop: return "子代理结束"
         }
     }
 
@@ -249,6 +253,9 @@ public struct RawIncomingEvent: Sendable {
     public var agent: AgentId
     public var type: EventType
     public var sessionId: String?
+    public var parentSessionId: String?
+    public var subagentId: String?
+    public var subagentName: String?
     public var turnId: String?
     public var cwd: String?
     public var terminal: TerminalPayload?
@@ -259,11 +266,15 @@ public struct RawIncomingEvent: Sendable {
     public var message: String?
     public var timestamp: String?
     public var autoApprovalFailed: Bool
+    public var isInternalPrompt: Bool
 
     public init(
         agent: AgentId,
         type: EventType,
         sessionId: String? = nil,
+        parentSessionId: String? = nil,
+        subagentId: String? = nil,
+        subagentName: String? = nil,
         turnId: String? = nil,
         cwd: String? = nil,
         terminal: TerminalPayload? = nil,
@@ -273,11 +284,15 @@ public struct RawIncomingEvent: Sendable {
         toolCallId: String? = nil,
         message: String? = nil,
         timestamp: String? = nil,
-        autoApprovalFailed: Bool = false
+        autoApprovalFailed: Bool = false,
+        isInternalPrompt: Bool = false
     ) {
         self.agent = agent
         self.type = type
         self.sessionId = sessionId
+        self.parentSessionId = parentSessionId
+        self.subagentId = subagentId
+        self.subagentName = subagentName
         self.turnId = turnId
         self.cwd = cwd
         self.terminal = terminal
@@ -288,6 +303,49 @@ public struct RawIncomingEvent: Sendable {
         self.message = message
         self.timestamp = timestamp
         self.autoApprovalFailed = autoApprovalFailed
+        self.isInternalPrompt = isInternalPrompt
+    }
+}
+
+public struct SubagentState: Codable, Equatable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String?
+    public var status: AgentStatus
+    public var currentTool: String?
+    public var currentAction: String?
+    public var message: String?
+    public var startedAt: String
+    public var lastEventAt: String
+    public var endedAt: String?
+
+    public var isRunning: Bool {
+        status == .working || status == .waiting
+    }
+
+    public var isFailure: Bool {
+        status == .error || status == .autoApprovalFailed
+    }
+
+    public init(
+        id: String,
+        name: String? = nil,
+        status: AgentStatus,
+        currentTool: String? = nil,
+        currentAction: String? = nil,
+        message: String? = nil,
+        startedAt: String,
+        lastEventAt: String,
+        endedAt: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.status = status
+        self.currentTool = currentTool
+        self.currentAction = currentAction
+        self.message = message
+        self.startedAt = startedAt
+        self.lastEventAt = lastEventAt
+        self.endedAt = endedAt
     }
 }
 
@@ -305,9 +363,12 @@ public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable
     public var startedAt: String?
     public var turnEnd: TurnEnd?
     public var unreadApprovals: [LightEvent]?
+    public var subagents: [SubagentState]?
     public var recent: [LightEvent]
 
     public var isPinned: Bool { pinned == true }
+    public var activeSubagentCount: Int { (subagents ?? []).filter(\.isRunning).count }
+    public var hasSubagents: Bool { subagents?.isEmpty == false }
 
     public init(
         key: String,
@@ -322,6 +383,7 @@ public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable
         startedAt: String? = nil,
         turnEnd: TurnEnd? = nil,
         unreadApprovals: [LightEvent]? = nil,
+        subagents: [SubagentState]? = nil,
         recent: [LightEvent] = []
     ) {
         self.key = key
@@ -336,6 +398,7 @@ public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable
         self.startedAt = startedAt
         self.turnEnd = turnEnd
         self.unreadApprovals = unreadApprovals
+        self.subagents = subagents
         self.recent = recent
     }
 }
@@ -602,6 +665,23 @@ public enum Validation {
         guard let value else { return nil }
         if value.count <= max { return value }
         return String(value.prefix(max)) + "…"
+    }
+
+    public static func sanitizeSubagentId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        if raw.contains("\0") || raw.contains("\r") || raw.contains("\n") { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 128 else { return nil }
+        return trimmed
+    }
+
+    public static func sanitizeSubagentName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let collapsed = raw
+            .replacingOccurrences(of: "[\\r\\n\\t]+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return nil }
+        return truncate(collapsed, max: 60)
     }
 
     public static func shortSessionId(_ raw: String?) -> String {

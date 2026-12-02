@@ -816,6 +816,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .sessionEnd, sessionId: child))
                 vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .sessionEnd, sessionId: root))
             }
+            if let codexRoot = vm.environment["LIGHT_TEST_CODEX_PARENT"],
+               let codexChild = vm.environment["LIGHT_TEST_CODEX_CHILD"] {
+                let rootKey = "codex::" + codexRoot
+                let childKey = "codex::" + codexChild
+                var countedCodexSeparately = false
+                let codexObs = vm.$sessionGroups.sink { groups in
+                    let keys = groups.map(\.id)
+                    if keys.contains(rootKey) && keys.contains(childKey) { countedCodexSeparately = true }
+                }
+                vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: codexRoot, message: "Codex root"))
+                vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: codexChild, message: "Codex child"))
+                await waitFor("Codex child thread adopted as subagent without counting separately") {
+                    guard let rootSession = vm.sessions.first(where: { $0.key == rootKey }) else { return false }
+                    return rootSession.activeSubagentCount == 1 &&
+                        rootSession.subagents?.first?.name == "Euler" &&
+                        vm.activeByAgent[.codex]?.count == 1
+                }
+                codexObs.cancel()
+                precondition(!countedCodexSeparately, "Capsule briefly counted Codex subagent twice")
+
+                // Open panel and verify subagents aggregate row is collapsed by default and expands cleanly.
+                vm.pickedSession = rootKey
+                vm.openPanel()
+                await waitFor("subagents aggregate row visible") {
+                    guard let p = dropdownPanel else { return false }
+                    return p.isVisible && smokeButton("subagents-group", in: p) != nil
+                }
+                guard let subPanel = dropdownPanel else { fatalError("Smoke subagent panel missing") }
+                try? await Task.sleep(for: .milliseconds(220))
+                let subCollapsedHeight = subPanel.frame.height
+                await pressSmokeLabel("subagents-group", in: subPanel)
+                await waitFor("expanding subagents-group grows panel") {
+                    subPanel.frame.height > subCollapsedHeight + 8
+                }
+                vm.closePanel()
+                await waitFor("subagent panel closes") { dropdownPanel == nil }
+                vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: codexRoot))
+                await waitFor("capsule shrinks after Codex subagent test") { capsulePanel.frame.width == 56 }
+            }
             FileHandle.standardOutput.write(Data("LIGHT_SMOKE_WIDTHS=56,\(singleWidth),\(twoAgentWidth),56\nLIGHT_SMOKE_UI_OK=1\n".utf8))
         }
     }
