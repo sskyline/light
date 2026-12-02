@@ -67,7 +67,9 @@ struct ExpandPanelView: View {
     }
 
     private var sessionsContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let active = vm.sessionGroups.filter { $0.activity.status != .idle }
+        let idle = vm.sessionGroups.filter { $0.activity.status == .idle }
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("会话")
                     .font(.system(size: 14, weight: .semibold))
@@ -112,14 +114,10 @@ struct ExpandPanelView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 12) {
-                    if !vm.activeSessions.isEmpty {
+                    if !active.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            ForEach(vm.activeSessions) { session in
-                                SessionRowView(
-                                    vm: vm,
-                                    session: session,
-                                    expanded: vm.expandedSessionKey == session.key
-                                )
+                            ForEach(active) { group in
+                                SessionGroupView(vm: vm, group: group)
                             }
                         }
                     }
@@ -132,9 +130,9 @@ struct ExpandPanelView: View {
                             .padding(.vertical, 6)
                     }
 
-                    if !vm.idleSessions.isEmpty {
+                    if !idle.isEmpty {
                         VStack(alignment: .leading, spacing: 0) {
-                            if !vm.activeSessions.isEmpty {
+                            if !active.isEmpty {
                                 Rectangle()
                                     .fill(LightTheme.rule)
                                     .frame(height: 1)
@@ -151,7 +149,7 @@ struct ExpandPanelView: View {
                                         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.showIdleSessions)
                                     Text("空闲")
                                         .font(.system(size: 12, weight: .regular))
-                                    Text("· \(vm.idleSessions.count)")
+                                    Text("· \(idle.count)")
                                         .font(.system(size: 11).monospacedDigit())
                                         .foregroundStyle(LightTheme.textMuted)
                                     Spacer()
@@ -163,12 +161,8 @@ struct ExpandPanelView: View {
 
                             if vm.showIdleSessions {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    ForEach(vm.idleSessions) { session in
-                                        SessionRowView(
-                                            vm: vm,
-                                            session: session,
-                                            expanded: vm.expandedSessionKey == session.key
-                                        )
+                                    ForEach(idle) { group in
+                                        SessionGroupView(vm: vm, group: group)
                                     }
                                 }
                                 .padding(.top, 8)
@@ -217,11 +211,39 @@ private struct DiagnosticsIconButton: View {
     }
 }
 
+private struct SessionGroupView: View {
+    @ObservedObject var vm: LightViewModel
+    let group: SessionGroup
+
+    var body: some View {
+        let selected = vm.expandedSessionKey
+        let expanded = selected == group.id || group.children.contains { $0.key == selected }
+        VStack(alignment: .leading, spacing: 6) {
+            SessionRowView(vm: vm, session: group.root, expanded: expanded,
+                           group: group.children.isEmpty ? nil : group) {
+                vm.pickedSession = expanded ? "__none__" : group.id
+            }
+            if expanded {
+                ForEach(group.children) { child in
+                    SessionRowView(vm: vm, session: child, expanded: selected == child.key) {
+                        vm.pickedSession = selected == child.key ? group.id : child.key
+                    }
+                    .padding(.leading, 14)
+                }
+            }
+        }
+    }
+}
+
 private struct SessionRowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var vm: LightViewModel
     let session: SessionState
     let expanded: Bool
+    var group: SessionGroup? = nil
+    let toggle: () -> Void
+
+    private var activity: SessionState { group?.activity ?? session }
 
     private var hoveredState = SwiftUI.State(initialValue: false)
     private var hovered: Bool {
@@ -230,8 +252,8 @@ private struct SessionRowView: View {
     }
 
     private var statusText: String {
-        let action = expanded ? ToolActivity.currentToolAction(session) : nil
-        switch session.status {
+        let action = expanded ? ToolActivity.currentToolAction(activity) : nil
+        switch activity.status {
         case .idle: return "空闲"
         case .working: return action ?? "工作中"
         case .waiting: return "工作中"
@@ -242,7 +264,7 @@ private struct SessionRowView: View {
     }
 
     private var statusColor: Color {
-        switch session.status {
+        switch activity.status {
         case .working, .waiting: return LightTheme.working
         case .autoApprovalFailed: return LightTheme.approval
         case .done: return LightTheme.done
@@ -254,10 +276,11 @@ private struct SessionRowView: View {
     var body: some View {
         let title = vm.title(for: session)
         let agentName = session.agent.fullName
-        let idle = session.status == .idle
+        let idle = activity.status == .idle
         let jumpTarget = vm.effectiveJumpTarget(for: session)
         let jumpLabel = jumpTarget?.label(idle: idle)
         let timeLabel: String = {
+            if let group { return TimeFormatting.ago(from: group.latest.lastEventAt, now: vm.now) }
             if session.status == .working || session.status == .waiting {
                 return TimeFormatting.panelDuration(from: session.startedAt, now: vm.now)
             } else if session.status == .idle {
@@ -265,13 +288,11 @@ private struct SessionRowView: View {
             }
             return ""
         }()
-        let hasUnread = session.unreadApprovals?.isEmpty == false
+        let hasUnread = group?.hasUnread ?? (session.unreadApprovals?.isEmpty == false)
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
-                Button {
-                    vm.toggleSessionExpanded(session.key)
-                } label: {
+                Button(action: toggle) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 8.5, weight: .semibold))
@@ -344,10 +365,10 @@ private struct SessionRowView: View {
                                     }
 
                                     HStack(spacing: 3) {
-                                        if session.status == .done || session.status == .error || session.status == .autoApprovalFailed {
-                                            StatusMarkView(status: session.status)
+                                        if activity.status == .done || activity.status == .error || activity.status == .autoApprovalFailed {
+                                            StatusMarkView(status: activity.status)
                                         }
-                                        Text(statusText)
+                                        Text(activity.key == session.key ? statusText : "追问 · " + statusText)
                                             .font(.system(size: 12))
                                             .foregroundStyle(statusColor)
                                             .lineLimit(1)

@@ -141,7 +141,7 @@ public final class StateStore: @unchecked Sendable {
                   let titleSession = getTitleSessionLocked(key: key),
                   titleSession.agent != .antigravity,
                   stored.jump == nil else {
-                if refresh, sessions[key]?.jump?.kind == .codex {
+                if refresh, let stored = sessions[key], stored.jump?.kind == .codex || stored.state.agent == .antigravity {
                     publishStateLocked(immediate: true)
                 }
                 return .done(effectiveJumpTargetLocked(sessions[key]))
@@ -376,11 +376,17 @@ public final class StateStore: @unchecked Sendable {
         }
 
         let previousJump = (!rawEvent.terminalProvided && evt.type != .sessionStart) ? prev?.jump : nil
-        let jump = previousJump ?? SessionNavigation.resolveJumpTarget(
+        var jump = previousJump ?? SessionNavigation.resolveJumpTarget(
             agent: evt.agent,
             sessionUUID: titleSessionId,
             terminal: rawEvent.terminal
         )
+
+        // A block-only event keeps the last resolved workspace for this same pane.
+        if case .rex(nil, let block) = jump,
+           case .rex(let owner?, let previousBlock) = prev?.jump, block == previousBlock {
+            jump = .rex(session: owner, id: block)
+        }
 
         if sessions[key] == nil {
             sessionOrder.append(key)
@@ -579,10 +585,9 @@ public final class StateStore: @unchecked Sendable {
 
     private func effectiveJumpTargetLocked(_ stored: StoredSession?) -> JumpTarget? {
         guard let stored else { return nil }
-        let target = stored.jump ?? stored.desktop?.target
-        guard let target, let isDesktopInstalled else { return target }
-        if target.kind == .codex && !isDesktopInstalled(.codex) { return nil }
-        if target.kind == .claudeDesktop && !isDesktopInstalled(.claudeCode) { return nil }
+        let fallback: JumpTarget? = stored.state.agent == .antigravity ? .antigravityApp : nil
+        let target = stored.jump ?? stored.desktop?.target ?? fallback
+        if target?.kind.desktopApp != nil, isDesktopInstalled?(stored.state.agent) == false { return nil }
         return target
     }
 

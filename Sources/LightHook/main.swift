@@ -110,9 +110,10 @@ enum LightHookMain {
         if env["TMUX"]?.isEmpty == false || env["STY"]?.isEmpty == false || env["SSH_CONNECTION"]?.isEmpty == false {
             return nil
         }
-        if let session = env["REX_SESSION"], !session.isEmpty,
-           let block = env["REX_BLOCK"], !block.isEmpty {
-            return ["kind": "rex", "session": session, "id": block]
+        if let block = env["REX_BLOCK"], !block.isEmpty {
+            var terminal = ["kind": "rex", "id": block]
+            if let session = env["REX_SESSION"], !session.isEmpty { terminal["session"] = session }
+            return terminal
         }
         if env["TERM_PROGRAM"] == "iTerm.app",
            let id = env["ITERM_SESSION_ID"], !id.isEmpty {

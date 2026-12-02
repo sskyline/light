@@ -4,7 +4,11 @@ import SwiftUI
 
 @MainActor
 final class LightViewModel: ObservableObject {
-    @Published var sessions: [SessionState] = []
+    @Published var sessions: [SessionState] = [] {
+        didSet { rebuildGroups() }
+    }
+    @Published private(set) var sessionGroups: [SessionGroup] = []
+    private var antigravityInfo: [String: AntigravityConversationInfo] = [:]
     @Published var presence: PresenceState = PresenceState()
     @Published var serviceStatus: ServiceStatus = ServiceStatus(running: false, status: "正在启动", address: "127.0.0.1:51789")
     @Published var isPanelOpen: Bool = false
@@ -111,20 +115,17 @@ final class LightViewModel: ObservableObject {
         visibleSessions.filter { $0.status != .idle }
     }
 
-    var idleSessions: [SessionState] {
-        visibleSessions
-            .filter { $0.status == .idle }
-            .sorted { a, b in
-                if a.isPinned != b.isPinned { return a.isPinned }
-                let ta = ISO8601Date.parse(a.turnEnd?.timestamp ?? a.lastEventAt)?.timeIntervalSince1970 ?? 0
-                let tb = ISO8601Date.parse(b.turnEnd?.timestamp ?? b.lastEventAt)?.timeIntervalSince1970 ?? 0
-                return ta > tb
-            }
+    private func rebuildGroups() {
+        let keys = Set(sessions.map(\.key))
+        antigravityInfo = antigravityInfo.filter { keys.contains($0.key) }
+        let parents = antigravityInfo.compactMapValues { $0.parentID.map { "antigravity::" + $0.lowercased() } }
+        sessionGroups = SessionGroup.make(from: visibleSessions, parentKeys: parents)
     }
 
     var activeByAgent: [AgentId: [SessionState]] {
         var map: [AgentId: [SessionState]] = [:]
-        for session in activeSessions {
+        for group in sessionGroups where group.activity.status != .idle {
+            let session = group.activity
             map[session.agent, default: []].append(session)
         }
         return map
@@ -148,12 +149,12 @@ final class LightViewModel: ObservableObject {
     var isReadOnly: Bool { serviceStatus.readOnly }
 
     var expandedSessionKey: String? {
-        let displayed = showIdleSessions ? visibleSessions : activeSessions
+        let displayed = sessionGroups.filter { showIdleSessions || $0.activity.status != .idle }
         if let picked = pickedSession {
             if picked == "__none__" { return nil }
-            if displayed.contains(where: { $0.key == picked }) { return picked }
+            if displayed.contains(where: { $0.id == picked || $0.children.contains { $0.key == picked } }) { return picked }
         }
-        return activeSessions.first?.key
+        return sessionGroups.first(where: { $0.activity.status != .idle })?.activity.key
     }
 
     // MARK: - Lifecycle
@@ -318,14 +319,6 @@ final class LightViewModel: ObservableObject {
         syncTickTimer()
     }
 
-    func toggleSessionExpanded(_ key: String) {
-        if expandedSessionKey == key {
-            pickedSession = "__none__"
-        } else {
-            pickedSession = key
-        }
-    }
-
     // MARK: - Actions
 
     func clearEvents() {
@@ -351,7 +344,7 @@ final class LightViewModel: ObservableObject {
 
     func effectiveJumpTarget(for session: SessionState) -> JumpTargetKind? {
         guard let kind = session.jumpTarget else { return nil }
-        if (kind == .codex || kind == .claudeDesktop) && !presence.isInstalled(agent: session.agent) {
+        if let app = kind.desktopApp, !presence.isInstalled(app) {
             return nil
         }
         return kind
@@ -396,9 +389,9 @@ final class LightViewModel: ObservableObject {
                     }
                 } catch {
                     let msg = error.localizedDescription
-                    if (target.kind == .codex || target.kind == .claudeDesktop),
+                    if let app = target.kind.desktopApp,
                        msg.range(of: "Unable to find application", options: .caseInsensitive) != nil {
-                        presenceRef.markNotInstalled(target.kind == .codex ? .codex : .claudeCode)
+                        presenceRef.markNotInstalled(app)
                     }
                     resultResponse = OpenSessionResponse(opened: false, message: msg, canResumeInNewTab: error is RexSessionLocationUnknown)
                 }
@@ -550,20 +543,23 @@ final class LightViewModel: ObservableObject {
     // MARK: - Titles & Timers
 
     func title(for session: SessionState) -> String? {
-        if let cached = titleCache[session.key], !cached.isEmpty {
-            return cached
+        let prompt = session.lastPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = titleCache[session.key] ?? prompt?.split(whereSeparator: \.isNewline).first.map(String.init)
+        guard session.agent == .antigravity else { return title }
+        if let info = antigravityInfo[session.key], info.parentID != nil {
+            let label = info.isQuote ? "引用追问" : "追问"
+            return title.map { "\(label) · \($0)" } ?? label
         }
-        if let prompt = session.lastPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
-            return prompt.components(separatedBy: CharacterSet.newlines).first
-        }
-        return nil
+        return title ?? "未命名会话"
     }
 
     private func fetchMissingTitles() {
         guard isPanelOpen, !showingDiagnostics, titleLookupKey == nil else { return }
         let now = Date()
         var earliest: Date?
-        for session in visibleSessions where titleCache[session.key] == nil {
+        for session in visibleSessions {
+            let needsRelationship = session.agent == .antigravity && antigravityInfo[session.key]?.relationshipKnown != true
+            guard titleCache[session.key] == nil || needsRelationship else { continue }
             let key = session.key
             guard let info = store.getTitleSession(key: key) else { continue }
             if let miss = titleMisses[key], miss.after > now {
@@ -574,24 +570,29 @@ final class LightViewModel: ObservableObject {
             titleLookupKey = key
             let paths = configPaths
             Task { [weak self] in
-                let title: String? = await Task.detached(priority: .utility) {
+                let (title, metadata): (String?, AntigravityConversationInfo?) = await Task.detached(priority: .utility) {
                     switch info.agent {
-                    case .codex: return SessionTitles.readCodexThreadTitle(threadId: info.id, codexHome: paths.codexDir)
-                    case .claudeCode: return SessionTitles.readClaudeSessionTitle(sessionId: info.id, claudeHome: paths.claudeDir)
+                    case .codex: return (SessionTitles.readCodexThreadTitle(threadId: info.id, codexHome: paths.codexDir), nil)
+                    case .claudeCode: return (SessionTitles.readClaudeSessionTitle(sessionId: info.id, claudeHome: paths.claudeDir), nil)
                     case .antigravity:
                         let gemini = (paths.homeDir as NSString).appendingPathComponent(".gemini")
-                        return SessionTitles.readAntigravitySessionTitle(sessionId: info.id, geminiHome: gemini)
-                    case .trae: return nil
+                        let metadata = AntigravityConversationInfo.read(sessionID: info.id, geminiHome: gemini)
+                        return (metadata.title, metadata)
+                    case .trae: return (nil, nil)
                     }
                 }.value
                 guard let self else { return }
                 titleLookupKey = nil
                 if store.getTitleSession(key: key) != nil {
-                    if let title {
-                        titleCache[key] = title
-                        titleMisses.removeValue(forKey: key)
-                    } else {
+                    if let metadata, metadata.relationshipKnown {
+                        antigravityInfo[key] = metadata
+                        rebuildGroups()
+                    }
+                    if let title { titleCache[key] = title }
+                    if titleCache[key] == nil || (metadata != nil && antigravityInfo[key]?.relationshipKnown != true) {
                         titleMisses[key] = TitleRetry(previous: titleMisses[key], now: Date())
+                    } else {
+                        titleMisses.removeValue(forKey: key)
                     }
                 }
                 fetchMissingTitles()
@@ -630,7 +631,7 @@ final class LightViewModel: ObservableObject {
 
     private func syncTickTimer() {
         let hasRunning = activeSessions.contains { ($0.status == .working || $0.status == .waiting) && $0.startedAt != nil }
-        let hasIdle = isPanelOpen && !idleSessions.isEmpty
+        let hasIdle = isPanelOpen && visibleSessions.contains { $0.status == .idle }
         if !hasRunning && !hasIdle {
             tickTimer?.invalidate()
             tickTimer = nil

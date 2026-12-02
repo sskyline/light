@@ -6,7 +6,9 @@ import Network
 enum NavigationAndLookupTests {
     static let allTests: [(String, () throws -> Void)] = [
         ("Navigation.shellQuoteAndBuildResumeCommand", shellQuoteAndBuildResumeCommand),
+        ("Navigation.antigravityFallsBackToApp", antigravityFallsBackToApp),
         ("RexNavigation.focusesLiveBlock", rexNavigationFocusesLiveBlock),
+        ("RexNavigation.resolvesBlockOnlyTarget", resolvesBlockOnlyTarget),
         ("RexNavigation.reopensMissingBlockWithResumeCommand", rexNavigationReopensMissingBlockWithResumeCommand),
         ("RexNavigation.checksClaudeSessionBeforeFocus", rexChecksClaudeSessionBeforeFocus),
         ("RexNavigation.findsMovedClaudeOrOffersRestore", findsMovedClaudeOrOffersRestore),
@@ -35,6 +37,28 @@ enum NavigationAndLookupTests {
         try expect(codex?.cwd == nil)
     }
 
+    static func antigravityFallsBackToApp() throws {
+        let id = UUID().uuidString.lowercased()
+        let key = "antigravity::" + id
+        for installed in [true, false] {
+            let store = StateStore(isDesktopInstalled: { $0 == .antigravity && installed })
+            store.ingest(RawIncomingEvent(agent: .antigravity, type: .userPrompt, sessionId: id))
+            try expectEqual(store.getState().sessions.first?.jumpTarget, installed ? .antigravityApp : nil)
+            try expectEqual(store.getJumpTarget(key: key), installed ? .antigravityApp : nil)
+
+            let block = "block:" + id
+            store.ingest(RawIncomingEvent(agent: .antigravity, type: .toolResult, sessionId: id,
+                                          terminal: TerminalPayload(kind: "rex", id: block), terminalProvided: true))
+            try expectEqual(store.getJumpTarget(key: key), .rex(session: nil, id: block))
+        }
+        let result = try SessionNavigation.openOrReopenJumpTarget(.antigravityApp, exec: { executable, args, _ in
+            try expectEqual(executable, "/usr/bin/open")
+            try expectEqual(args, ["-b", "com.google.antigravity"])
+            return ""
+        })
+        try expect(result.opened && !result.reopened)
+    }
+
     static func rexNavigationFocusesLiveBlock() throws {
         final class CallsBox: @unchecked Sendable { var calls: [[String]] = [] }
         let box = CallsBox()
@@ -56,6 +80,34 @@ enum NavigationAndLookupTests {
         try expect(!res.reopened)
         try expectEqual(res.id, "block:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
         try expect(box.calls.contains(where: { $0.contains("focus") }))
+    }
+
+    static func resolvesBlockOnlyTarget() throws {
+        let uuid = "11111111-2222-3333-4444-555555555555"
+        let block = "block:" + uuid
+        let owner = "session:" + uuid
+        let window = "window:" + uuid
+        let target = JumpTarget.rex(session: nil, id: block)
+        let restored = try JSONDecoder().decode(JumpTarget.self, from: JSONEncoder().encode(target))
+        try expectEqual(SessionNavigation.validatePersistedJump(agent: .claudeCode, target: restored), target)
+        var remembered: JumpTarget?
+        let result = try SessionNavigation.openOrReopenJumpTarget(target, exec: { executable, args, _ in
+            if args.contains("client") {
+                return #"{"clients":[{"client_id":"client:\#(uuid)","connection_state":"connected","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"}}]}"#
+            }
+            if args.contains("inspect") {
+                try expectEqual(Array(args.dropFirst(3)), ["block", "inspect", block, "-s", block, "--json"])
+                return #"{"session_id":"\#(owner)","block":{"block_id":"\#(block)","window_id":"\#(window)"}}"#
+            }
+            if args.contains("focus") {
+                try expectEqual(Array(args.dropFirst(3)), ["block", "focus", block, "-s", owner, "-w", window])
+            } else if executable != "/usr/bin/open" {
+                try expect(args.contains("session.select") && args.contains("session_id=" + owner))
+            }
+            return "{}"
+        }, rexCli: "rex", onTargetUpdated: { remembered = $0 })
+        try expect(result.opened && !result.reopened)
+        try expectEqual(remembered, .rex(session: owner, id: block))
     }
 
     static func rexNavigationReopensMissingBlockWithResumeCommand() throws {
@@ -426,7 +478,7 @@ enum LightHookCLITests {
 
         var env = ProcessInfo.processInfo.environment
         env["LIGHT_PORT"] = String(portBox.value)
-        env["REX_SESSION"] = "session:11111111-2222-3333-4444-555555555555"
+        env.removeValue(forKey: "REX_SESSION")
         env["REX_BLOCK"] = "block:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         let id = "55555555-2222-3333-4444-555555555555"
         func postClaude(_ event: String, _ fields: [String: Any]) throws {
@@ -474,6 +526,12 @@ enum LightHookCLITests {
         try expectEqual(sessions.count, 2)
         let claude = try require(sessions.first(where: { $0.agent == .claudeCode }))
         try expectEqual(claude.jumpTarget, .rex)
+        let block = try require(env["REX_BLOCK"])
+        try expectEqual(store.getJumpTarget(key: claude.key), .rex(session: nil, id: block))
+        let owner = "session:11111111-2222-3333-4444-555555555555"
+        store.updateJumpTarget(key: claude.key, jump: .rex(session: owner, id: block))
+        try postClaude("tool_use", ["tool_name": "Read"])
+        try expectEqual(store.getJumpTarget(key: claude.key), .rex(session: owner, id: block))
 
         let ag = try require(sessions.first(where: { $0.agent == .antigravity }))
         try expectEqual(ag.status, .working)

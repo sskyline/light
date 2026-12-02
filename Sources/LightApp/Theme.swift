@@ -92,19 +92,21 @@ enum TimeFormatting {
     }
 
     static func idleLabel(for session: SessionState, now: Date) -> String {
-        let raw = session.turnEnd?.timestamp ?? session.lastEventAt
-        guard let ts = ISO8601Date.parse(raw) else { return "" }
-        let minutes = max(0, Int(now.timeIntervalSince(ts) / 60))
-        let ago: String
-        if minutes == 0 { ago = "刚刚" }
-        else if minutes < 60 { ago = "\(minutes) 分钟前" }
-        else { ago = "\(minutes / 60) 小时前" }
-
+        let ago = ago(from: session.turnEnd?.timestamp ?? session.lastEventAt, now: now)
+        guard !ago.isEmpty else { return "" }
         switch session.turnEnd?.type {
         case .interrupt: return "\(ago)中断"
         case .error: return "\(ago)出错"
         default: return ago
         }
+    }
+
+    static func ago(from timestamp: String, now: Date) -> String {
+        guard let ts = ISO8601Date.parse(timestamp) else { return "" }
+        let minutes = max(0, Int(now.timeIntervalSince(ts) / 60))
+        if minutes == 0 { return "刚刚" }
+        if minutes < 60 { return "\(minutes) 分钟前" }
+        return "\(minutes / 60) 小时前"
     }
 }
 

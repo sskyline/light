@@ -240,10 +240,9 @@ public enum SessionNavigation {
         if let terminal {
             let pane = terminal.id
             if terminal.kind == "rex",
-               let session = terminal.session,
-               Validation.isRexId(session, kind: "session"),
-               Validation.isRexId(pane, kind: "block") {
-                return .rex(session: session, id: pane)
+               Validation.isRexId(pane, kind: "block"),
+               terminal.session.map({ Validation.isRexId($0, kind: "session") }) ?? true {
+                return .rex(session: terminal.session, id: pane)
             }
             if terminal.kind == "ghostty", Validation.isSessionUUID(pane) {
                 return .ghostty(id: pane)
@@ -270,6 +269,8 @@ public enum SessionNavigation {
         case .codex(let id):
             guard agent == .codex, Validation.isSessionUUID(id) else { return nil }
             return .codex(id: id.lowercased())
+        case .antigravityApp:
+            return agent == .antigravity ? .antigravityApp : nil
         case .claudeDesktop(let id):
             guard agent == .claudeCode, Validation.isClaudeDesktopId(id) else { return nil }
             return .claudeDesktop(id: id)
@@ -380,6 +381,10 @@ public enum SessionNavigation {
                 : nil
             if !res.reopened, let updated { onTargetUpdated?(updated) }
             return OpenJumpResult(opened: true, reopened: res.reopened, updatedTarget: updated)
+
+        case .antigravityApp:
+            _ = try exec("/usr/bin/open", ["-b", SwitchTarget.antigravity.bundleID], 15)
+            return OpenJumpResult(opened: true)
 
         case .claudeDesktop(let id):
             let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
@@ -719,7 +724,7 @@ public enum RexNavigation {
     }
 
     public static func openOrReopenPane(
-        session: String,
+        session savedSession: String?,
         block: String,
         resumeArgv: [String]? = nil,
         resumeCwd: String? = nil,
@@ -815,23 +820,36 @@ public enum RexNavigation {
             }
         }
 
-        var sessionExists = true
+        var session = savedSession
+        var sessionExists = session != nil
         var originalChecked = false
         var location: BlockInspect?
         do {
-            let raw = try rex(["block", "inspect", block, "-s", session, "--json"])
-            location = try JSONDecoder().decode(BlockInspect.self, from: Data(raw.utf8))
+            // Rex accepts a full block ID as the selector for its current workspace.
+            func inspect(in selector: String) throws -> BlockInspect {
+                let raw = try rex(["block", "inspect", block, "-s", selector, "--json"])
+                return try JSONDecoder().decode(BlockInspect.self, from: Data(raw.utf8))
+            }
+            do { location = try inspect(in: block) }
+            catch {
+                // Older Rex versions require a session ID as the selector.
+                guard let savedSession else { throw error }
+                location = try inspect(in: savedSession)
+            }
         } catch {
             if hasResume && isClosedPane(error) { sessionExists = !isMissingSession(error) }
             else if target == nil { throw error }
             // The full inventory below can still locate a resumable session.
         }
-        if let location, location.session_id == session, location.block?.block_id == block,
+        if let location, let owner = location.session_id, Validation.isRexId(owner, kind: "session"),
+           location.block?.block_id == block,
            let window = location.block?.window_id, Validation.isRexId(window, kind: "window") {
+            session = owner
+            sessionExists = true
             originalChecked = true
-            if target.map({ matches($0, session: session, block: block) }) ?? true {
-                try focus(session: session, window: window, block: block)
-                return OpenResult(reopened: false, session: session, id: block)
+            if target.map({ matches($0, session: owner, block: block) }) ?? true {
+                try focus(session: owner, window: window, block: block)
+                return OpenResult(reopened: false, session: owner, id: block)
             }
         }
 
@@ -867,7 +885,7 @@ public enum RexNavigation {
         if target == nil { flags += ["--interactive", "--keep-open", "--"] + argv }
 
         func createTab() throws -> (String, RunCreated) {
-            var destinations = sessionExists ? [session] : []
+            var destinations = sessionExists ? [session].compactMap { $0 } : []
             if let fallback = client.session_ids?.first(where: { $0 != session && Validation.isRexId($0, kind: "session") }) {
                 destinations.append(fallback)
             }

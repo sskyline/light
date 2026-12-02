@@ -32,6 +32,7 @@ func require<T>(_ value: T?, _ message: String = "unexpected nil", file: StaticS
 struct LightTestRunner {
     static func main() {
         let cases: [(String, () throws -> Void)] =
+            SessionGroupTests.allTests +
             StateStoreTests.allTests +
             PinRegressionTests.allTests +
             PanelPlacementTests.allTests +

@@ -100,14 +100,25 @@ public enum EventType: String, Codable, Hashable, Sendable {
 public enum JumpTargetKind: String, Codable, Hashable, Sendable {
     case codex
     case claudeDesktop = "claude-desktop"
+    case antigravityApp = "antigravity-app"
     case iterm
     case ghostty
     case rex
+
+    public var desktopApp: SwitchTarget? {
+        switch self {
+        case .codex: return .codex
+        case .claudeDesktop: return .claudeCode
+        case .antigravityApp: return .antigravity
+        case .iterm, .ghostty, .rex: return nil
+        }
+    }
 
     public func label(idle: Bool) -> String {
         switch self {
         case .codex: return "在 Codex 中打开对话"
         case .claudeDesktop: return "在 Claude 桌面版中打开对话"
+        case .antigravityApp: return "打开 Antigravity"
         case .iterm: return idle ? "定位或恢复 iTerm2 分屏" : "定位 iTerm2 分屏"
         case .ghostty: return idle ? "定位或恢复 Ghostty 分屏" : "定位 Ghostty 分屏"
         case .rex: return idle ? "定位或恢复 Rex 分屏" : "定位 Rex 分屏"
@@ -118,14 +129,16 @@ public enum JumpTargetKind: String, Codable, Hashable, Sendable {
 public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
     case codex(id: String)
     case claudeDesktop(id: String)
+    case antigravityApp
     case iterm(id: String)
     case ghostty(id: String)
-    case rex(session: String, id: String)
+    case rex(session: String?, id: String)
 
     public var kind: JumpTargetKind {
         switch self {
         case .codex: return .codex
         case .claudeDesktop: return .claudeDesktop
+        case .antigravityApp: return .antigravityApp
         case .iterm: return .iterm
         case .ghostty: return .ghostty
         case .rex: return .rex
@@ -134,6 +147,7 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
 
     public var id: String {
         switch self {
+        case .antigravityApp: return SwitchTarget.antigravity.bundleID
         case .codex(let id), .claudeDesktop(let id), .iterm(let id), .ghostty(let id), .rex(_, let id):
             return id
         }
@@ -150,10 +164,11 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
         switch kind {
         case .codex: self = .codex(id: id)
         case .claudeDesktop: self = .claudeDesktop(id: id)
+        case .antigravityApp: self = .antigravityApp
         case .iterm: self = .iterm(id: id)
         case .ghostty: self = .ghostty(id: id)
         case .rex:
-            let session = try container.decode(String.self, forKey: .session)
+            let session = try container.decodeIfPresent(String.self, forKey: .session)
             self = .rex(session: session, id: id)
         }
     }
@@ -163,7 +178,7 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
         try container.encode(kind, forKey: .kind)
         try container.encode(id, forKey: .id)
         if case .rex(let session, _) = self {
-            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(session, forKey: .session)
         }
     }
 }
