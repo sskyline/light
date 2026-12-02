@@ -5,7 +5,10 @@ import SwiftUI
 @MainActor
 final class LightViewModel: ObservableObject {
     @Published var sessions: [SessionState] = [] {
-        didSet { rebuildGroups() }
+        didSet {
+            rebuildGroups()
+            fetchSessionMetadata()
+        }
     }
     @Published private(set) var sessionGroups: [SessionGroup] = []
     private var antigravityInfo: [String: AntigravityConversationInfo] = [:]
@@ -96,7 +99,6 @@ final class LightViewModel: ObservableObject {
                 self.syncTickTimer()
                 if self.isPanelOpen {
                     self.onPanelContentChanged?()
-                    self.fetchMissingTitles()
                 }
             }
         }
@@ -119,7 +121,14 @@ final class LightViewModel: ObservableObject {
         let keys = Set(sessions.map(\.key))
         antigravityInfo = antigravityInfo.filter { keys.contains($0.key) }
         let parents = antigravityInfo.compactMapValues { $0.parentID.map { "antigravity::" + $0.lowercased() } }
-        sessionGroups = SessionGroup.make(from: visibleSessions, parentKeys: parents)
+        let knownParents = Set(parents.values)
+        // Wait for the first local lookup before counting a new Antigravity session on its own.
+        // A lookup miss still shows the session while a late database row is retried.
+        let ready = visibleSessions.filter { session in
+            session.agent != .antigravity || antigravityInfo[session.key] != nil ||
+            knownParents.contains(session.key) || store.getTitleSession(key: session.key) == nil
+        }
+        sessionGroups = SessionGroup.make(from: ready, parentKeys: parents)
     }
 
     var activeByAgent: [AgentId: [SessionState]] {
@@ -262,12 +271,13 @@ final class LightViewModel: ObservableObject {
 
     func clickCapsule(agent: AgentId?) {
         let session = agent.flatMap { activeByAgent[$0]?.first }
-        let currentExpanded = expandedSessionKey
+        let expandedKey = expandedSessionKey
+        let expandedAgent = visibleSessions.first { $0.key == expandedKey }?.agent
 
         // Matches user's chosen UX:
         // - If panel is already open and user clicks the same agent, empty capsule, or while in diagnostics -> close.
         // - If panel is already open and user clicks a DIFFERENT agent -> switch expanded session directly.
-        if isPanelOpen && (session == nil || currentExpanded == session?.key || showingDiagnostics) {
+        if isPanelOpen && (session == nil || expandedAgent == agent || showingDiagnostics) {
             closePanel()
             return
         }
@@ -286,13 +296,13 @@ final class LightViewModel: ObservableObject {
             onPanelContentChanged?()
         }
         syncTickTimer()
-        fetchMissingTitles()
+        fetchSessionMetadata()
         refreshDesktopDestinations()
     }
 
     func openDiagnostics() {
         showingDiagnostics = true
-        cancelTitleRetry()
+        fetchSessionMetadata()
         refreshDiagnostics()
         let wasOpen = isPanelOpen
         isPanelOpen = true
@@ -307,14 +317,14 @@ final class LightViewModel: ObservableObject {
         codexTrustQuery?.cancel()
         showingDiagnostics = false
         onPanelContentChanged?()
-        fetchMissingTitles()
+        fetchSessionMetadata()
     }
 
     func closePanel() {
         guard isPanelOpen else { return }
         isPanelOpen = false
         codexTrustQuery?.cancel()
-        cancelTitleRetry()
+        fetchSessionMetadata()
         onPanelOpenChanged?(false)
         syncTickTimer()
     }
@@ -553,14 +563,17 @@ final class LightViewModel: ObservableObject {
         return title ?? "未命名会话"
     }
 
-    private func fetchMissingTitles() {
-        guard isPanelOpen, !showingDiagnostics, titleLookupKey == nil else { return }
+    private func fetchSessionMetadata() {
+        guard titleLookupKey == nil else { return }
+        let needsPanelTitles = isPanelOpen && !showingDiagnostics
         let now = Date()
         var earliest: Date?
         for session in visibleSessions {
-            let needsRelationship = session.agent == .antigravity && antigravityInfo[session.key]?.relationshipKnown != true
-            guard titleCache[session.key] == nil || needsRelationship else { continue }
             let key = session.key
+            let metadata = antigravityInfo[key]
+            let needsRelationship = session.agent == .antigravity && metadata?.relationshipKnown != true &&
+                (needsPanelTitles || session.status != .idle || metadata == nil)
+            guard needsRelationship || (needsPanelTitles && titleCache[key] == nil) else { continue }
             guard let info = store.getTitleSession(key: key) else { continue }
             if let miss = titleMisses[key], miss.after > now {
                 earliest = min(earliest ?? miss.after, miss.after)
@@ -584,7 +597,7 @@ final class LightViewModel: ObservableObject {
                 guard let self else { return }
                 titleLookupKey = nil
                 if store.getTitleSession(key: key) != nil {
-                    if let metadata, metadata.relationshipKnown {
+                    if let metadata, metadata.relationshipKnown || antigravityInfo[key] == nil {
                         antigravityInfo[key] = metadata
                         rebuildGroups()
                     }
@@ -595,7 +608,7 @@ final class LightViewModel: ObservableObject {
                         titleMisses.removeValue(forKey: key)
                     }
                 }
-                fetchMissingTitles()
+                fetchSessionMetadata()
             }
             return
         }
@@ -607,7 +620,7 @@ final class LightViewModel: ObservableObject {
             do { try await Task.sleep(for: .seconds(max(0, earliest.timeIntervalSinceNow))) }
             catch { return }
             self?.scheduledRetry = nil
-            self?.fetchMissingTitles()
+            self?.fetchSessionMetadata()
         }
     }
 
@@ -642,6 +655,7 @@ final class LightViewModel: ObservableObject {
             return
         }
         tickTimer?.invalidate()
+        now = Date()
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.now = Date()

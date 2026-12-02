@@ -28,6 +28,14 @@ trap cleanup EXIT
 
 echo "==> Launching Light.app in --smoke-test mode..."
 export LIGHT_PORT=0 LIGHT_DATA_DIR="${TMP_DIR}/data" LIGHT_TEST_HOME="${TMP_DIR}/home"
+export LIGHT_TEST_GROUP_PARENT="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+export LIGHT_TEST_GROUP_CHILD="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+mkdir -p "${LIGHT_TEST_HOME}/.gemini/antigravity"
+sqlite3 "${LIGHT_TEST_HOME}/.gemini/antigravity/conversation_summaries.db" <<SQL
+CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT);
+INSERT INTO conversation_summaries VALUES ('${LIGHT_TEST_GROUP_PARENT}', '主对话', NULL),
+                                          ('${LIGHT_TEST_GROUP_CHILD}', '追问', '${LIGHT_TEST_GROUP_PARENT}');
+SQL
 "${APP_BIN}" --smoke-test >"${OUT_LOG}" 2>"${ERR_LOG}" &
 APP_PID=$!
 

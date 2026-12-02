@@ -154,7 +154,7 @@ public struct AntigravityConversationInfo: Sendable {
             }
 
             let parent = firstText("SELECT parent_id FROM conversation_parents WHERE conversation_id = ?")
-                ?? firstText("SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?")
+                ?? firstText("SELECT COALESCE(parent_conversation_id, '') FROM conversation_summaries WHERE conversation_id = ?")
             guard let parent else { continue }
             info.relationshipKnown = true
             if Validation.isSessionUUID(parent), parent.caseInsensitiveCompare(sessionID) != .orderedSame {

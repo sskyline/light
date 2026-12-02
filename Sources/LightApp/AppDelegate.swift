@@ -792,6 +792,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: id))
             vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .sessionEnd, sessionId: id))
             await waitFor("capsule shrinks after sessions end") { capsulePanel.frame.width == 56 }
+            if let root = vm.environment["LIGHT_TEST_GROUP_PARENT"], let child = vm.environment["LIGHT_TEST_GROUP_CHILD"] {
+                let rootKey = "antigravity::" + root
+                let childKey = "antigravity::" + child
+                var countedSeparately = false
+                let observation = vm.$sessionGroups.sink { groups in
+                    let keys = groups.map(\.id)
+                    if keys.contains(rootKey) && keys.contains(childKey) { countedSeparately = true }
+                }
+                vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .userPrompt, sessionId: root,
+                                                 timestamp: ISO8601Date.string(from: Date().addingTimeInterval(-10))))
+                vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .userPrompt, sessionId: child))
+                await waitFor("Antigravity capsule groups follow-ups before opening the panel") {
+                    guard !vm.isPanelOpen, let family = vm.sessionGroups.first(where: { $0.id == rootKey }) else { return false }
+                    return family.children.map(\.key) == [childKey] && vm.activeByAgent[.antigravity]?.map(\.key) == [childKey]
+                }
+                observation.cancel()
+                precondition(!countedSeparately, "Capsule briefly counted the follow-up twice")
+                vm.clickCapsule(agent: .antigravity)
+                vm.pickedSession = rootKey
+                vm.clickCapsule(agent: .antigravity)
+                await waitFor("clicking the capsule closes an expanded parent row") { !vm.isPanelOpen }
+                vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .sessionEnd, sessionId: child))
+                vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .sessionEnd, sessionId: root))
+            }
             FileHandle.standardOutput.write(Data("LIGHT_SMOKE_WIDTHS=56,\(singleWidth),\(twoAgentWidth),56\nLIGHT_SMOKE_UI_OK=1\n".utf8))
         }
     }

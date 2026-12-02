@@ -31,7 +31,10 @@ public struct SessionGroup: Identifiable {
         for root in sessions {
             guard let family = members[root.key] else { continue }
             let children = family.filter { $0.key != root.key }.sorted { time($0) > time($1) }
-            let activity = family.min { $0.status.priority < $1.status.priority } ?? root
+            let activity = family.min { a, b in
+                if a.status.priority != b.status.priority { return a.status.priority < b.status.priority }
+                return time(a) > time(b)
+            } ?? root
             let latest = family.max { time($0) < time($1) } ?? root
             let sortTime = children.isEmpty ? root.turnEnd.flatMap { ISO8601Date.parse($0.timestamp) } ?? time(root) : time(latest)
             groups.append(SessionGroup(root: root, children: children, activity: activity, latest: latest, sortTime: sortTime,

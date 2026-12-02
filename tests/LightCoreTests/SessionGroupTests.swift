@@ -5,7 +5,8 @@ import SQLite3
 enum SessionGroupTests {
     static let allTests = [
         ("SessionGroup.antigravityQuoteLookup", quoteLookup),
-        ("SessionGroup.childrenAndOrdering", childrenAndOrdering)
+        ("SessionGroup.childrenAndOrdering", childrenAndOrdering),
+        ("SessionGroup.activityTimeLabels", activityTimeLabels)
     ]
 
     static func quoteLookup() throws {
@@ -26,7 +27,7 @@ enum SessionGroupTests {
             CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);
             CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, parent_conversation_id TEXT);
             CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, user_body, title);
-            INSERT INTO conversation_summaries VALUES ('\(root)', '主对话', '');
+            INSERT INTO conversation_summaries VALUES ('\(root)', '主对话', NULL);
             INSERT INTO conversation_parents VALUES ('\(child)', '\(root)');
             INSERT INTO conversations_fts VALUES ('\(child)', -1, '', 'Meaning of Quote Symbol');
             INSERT INTO conversations_fts VALUES ('\(child)', 0, '@[Quote]  指什么', '');
@@ -36,9 +37,38 @@ enum SessionGroupTests {
         try expectEqual(quote.parentID, root)
         try expectEqual(quote.title, "指什么")
         try expect(quote.isQuote && quote.relationshipKnown)
+        let missing = AntigravityConversationInfo.read(sessionID: UUID().uuidString, geminiHome: home.path)
+        try expect(!missing.relationshipKnown)
         let parent = AntigravityConversationInfo.read(sessionID: root, geminiHome: home.path)
         try expectEqual(parent.title, "主对话")
         try expect(parent.parentID == nil && parent.relationshipKnown)
+    }
+
+    static func activityTimeLabels() throws {
+        let start = "2026-12-02T06:25:00Z"
+        let end = "2026-12-02T06:26:00Z"
+        let now = try require(ISO8601Date.parse("2026-12-02T06:26:23Z"))
+        var root = SessionState(key: "root", agent: .antigravity, sessionId: "root", status: .idle,
+                                lastEventAt: start)
+        var child = SessionState(key: "child", agent: .antigravity, sessionId: "child", status: .working,
+                                 lastEventAt: end, startedAt: start)
+        func label() throws -> String {
+            let group = try require(SessionGroup.make(from: [root, child], parentKeys: ["child": "root"]).first)
+            try expectEqual(group.activity.key, "child")
+            return TimeFormatting.panelLabel(for: group.activity, now: now)
+        }
+        for status in [AgentStatus.working, .waiting, .done, .error, .autoApprovalFailed] {
+            root.status = status
+            child.status = status
+            let expected = status == .working || status == .waiting ? "1m 23s" : ""
+            try expectEqual(try label(), expected)
+        }
+        root.status = .idle
+        child.status = .idle
+        for (kind, expected) in [(TurnEnd.Kind.interrupt, "刚刚中断"), (.error, "刚刚出错")] {
+            child.turnEnd = TurnEnd(type: kind, timestamp: end)
+            try expectEqual(try label(), expected)
+        }
     }
 
     static func childrenAndOrdering() throws {

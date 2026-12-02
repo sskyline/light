@@ -279,15 +279,7 @@ private struct SessionRowView: View {
         let idle = activity.status == .idle
         let jumpTarget = vm.effectiveJumpTarget(for: session)
         let jumpLabel = jumpTarget?.label(idle: idle)
-        let timeLabel: String = {
-            if let group { return TimeFormatting.ago(from: group.latest.lastEventAt, now: vm.now) }
-            if session.status == .working || session.status == .waiting {
-                return TimeFormatting.panelDuration(from: session.startedAt, now: vm.now)
-            } else if session.status == .idle {
-                return TimeFormatting.idleLabel(for: session, now: vm.now)
-            }
-            return ""
-        }()
+        let timeLabel = TimeFormatting.panelLabel(for: activity, now: vm.now)
         let hasUnread = group?.hasUnread ?? (session.unreadApprovals?.isEmpty == false)
 
         VStack(alignment: .leading, spacing: 0) {
