@@ -470,20 +470,25 @@ private struct SessionRowView: View {
                     .allowsHitTesting(showPin && !vm.isReadOnly)
                     .help(session.isPinned ? "取消固定" : "固定会话（免自动清理）")
 
-                    if let jumpLabel {
-                        let opening = vm.openingSessionKey == session.key
-                        Button {
-                            vm.openSession(session)
-                        } label: {
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(opening ? LightTheme.textDim.opacity(0.45) : LightTheme.textDim)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
+                    // Keep the slot even when there is no jump target so the
+                    // title and time labels line up with rows that have one.
+                    ZStack {
+                        if let jumpLabel {
+                            let opening = vm.openingSessionKey == session.key
+                            Button {
+                                vm.openSession(session)
+                            } label: {
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(opening ? LightTheme.textDim.opacity(0.45) : LightTheme.textDim)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(opening)
+                            .help(jumpLabel)
                         }
-                        .disabled(opening)
-                        .help(jumpLabel)
                     }
+                    .frame(width: 24, height: 24)
                 }
             }
             .onHover { inside in
