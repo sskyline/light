@@ -269,6 +269,9 @@ public enum SessionNavigation {
         case .codex(let id):
             guard agent == .codex, Validation.isSessionUUID(id) else { return nil }
             return .codex(id: id.lowercased())
+        case .paseo(let serverId, let id):
+            guard agent.isResumable, PaseoDestinationLookup.deepLink(serverId: serverId, agentId: id) != nil else { return nil }
+            return .paseo(serverId: serverId, id: id)
         case .antigravityApp:
             return agent == .antigravity ? .antigravityApp : nil
         case .claudeDesktop(let id):
@@ -393,6 +396,13 @@ public enum SessionNavigation {
 
         case .codex(let id):
             _ = try exec("/usr/bin/open", ["-b", SwitchTarget.codex.bundleID, "codex://threads/\(id)"], 15)
+            return OpenJumpResult(opened: true)
+
+        case .paseo(let serverId, let id):
+            guard let url = PaseoDestinationLookup.deepLink(serverId: serverId, agentId: id) else {
+                throw NavigationError("Paseo 会话链接无效。")
+            }
+            _ = try exec("/usr/bin/open", ["-b", SwitchTarget.paseo.bundleID, url], 15)
             return OpenJumpResult(opened: true)
 
         case .ghostty(let surfaceId):

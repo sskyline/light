@@ -80,13 +80,18 @@ final class LightViewModel: ObservableObject {
         let database = codexDatabase
         let presence = presenceWatcher
         let claudeLookup = ClaudeDesktopLookup()
+        let paseoLookup = PaseoDestinationLookup(homeDir: configPaths.homeDir, paseoHome: testHome == nil ? env["PASEO_HOME"] : nil)
         store = StateStore(
             findDesktopTarget: { agent, id, refresh in
+                if presence.getState().isInstalled(.paseo),
+                   let target = paseoLookup.lookup(agent: agent, sessionId: id, refresh: refresh.isForced, batchToken: refresh.batchToken) {
+                    return target
+                }
                 guard presence.getState().isInstalled(agent: agent) else { return nil }
-                let target = DesktopDestinationLookup.lookup(agent: agent, id: id, refresh: refresh, codexDatabase: database, claudeLookup: claudeLookup)
+                let target = DesktopDestinationLookup.lookup(agent: agent, id: id, refresh: refresh.isForced, codexDatabase: database, claudeLookup: claudeLookup)
                 return presence.getState().isInstalled(agent: agent) ? target : nil
             },
-            isDesktopInstalled: { presence.getState().isInstalled(agent: $0) }
+            isDesktopInstalled: { presence.getState().isInstalled($0) }
         )
         self.store.onStateChanged = { [weak self] snapshot in
             Task { @MainActor [weak self] in
@@ -689,8 +694,9 @@ final class LightViewModel: ObservableObject {
 
     private func refreshDesktopDestinations() {
         for session in visibleSessions where session.agent == .claudeCode || session.agent == .codex {
-            guard presence.isInstalled(agent: session.agent) else { continue }
-            guard effectiveJumpTarget(for: session) == nil else { continue }
+            guard presence.isInstalled(.paseo) || presence.isInstalled(agent: session.agent) else { continue }
+            let target = effectiveJumpTarget(for: session)
+            guard target == nil || target == .codex || target == .paseo || target == .claudeDesktop else { continue }
             let key = session.key
             let storeRef = self.store
             Task.detached {

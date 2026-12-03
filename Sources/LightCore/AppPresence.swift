@@ -6,6 +6,13 @@ public final class PresenceWatcher: @unchecked Sendable {
 
     private let lock = NSLock()
     private var state = PresenceState()
+    private var stateVersion: UInt64 = 0
+    private var lastNotifiedVersion: UInt64 = 0
+    private var drainingNotifications = false
+    private var lifecycleVersion: UInt64 = 0
+    private var nextProbeSeq: UInt64 = 0
+    private var appliedProbeSeq: UInt64 = 0
+    private var targetVersions: [SwitchTarget: UInt64] = [:]
     private var started = false
     private let probeBundleInstalled: ProbeClosure
     private let onChange: @Sendable (PresenceState) -> Void
@@ -35,6 +42,7 @@ public final class PresenceWatcher: @unchecked Sendable {
             return
         }
         started = true
+        lifecycleVersion &+= 1
         lock.unlock()
         probeNow()
     }
@@ -42,38 +50,82 @@ public final class PresenceWatcher: @unchecked Sendable {
     public func stop() {
         lock.lock()
         started = false
+        lifecycleVersion &+= 1
         lock.unlock()
     }
 
     public func probeNow() {
         lock.lock()
-        let active = started
-        lock.unlock()
-        guard active else { return }
-
-        var nextMap: [SwitchTarget: Bool] = [:]
-        for target in SwitchTarget.allCases {
-            nextMap[target] = probeBundleInstalled(target.bundleID)
-        }
-        apply(PresenceState(installed: nextMap))
-    }
-
-    public func markNotInstalled(_ target: SwitchTarget) {
-        lock.lock()
-        var next = state
-        next.installed[target] = false
-        lock.unlock()
-        apply(next)
-    }
-
-    private func apply(_ next: PresenceState) {
-        lock.lock()
-        if state == next {
+        guard started else {
             lock.unlock()
             return
         }
-        state = next
+        let lifecycle = lifecycleVersion
+        nextProbeSeq &+= 1
+        let seq = nextProbeSeq
+        let snapshotVersions = targetVersions
         lock.unlock()
-        onChange(next)
+
+        var probed: [SwitchTarget: Bool] = [:]
+        for target in SwitchTarget.allCases {
+            probed[target] = probeBundleInstalled(target.bundleID)
+        }
+
+        var changed = false
+        lock.lock()
+        if started, lifecycle == lifecycleVersion, seq > appliedProbeSeq {
+            appliedProbeSeq = seq
+            var next = state
+            for target in SwitchTarget.allCases {
+                if targetVersions[target] == snapshotVersions[target] {
+                    next.installed[target] = probed[target]
+                }
+            }
+            if state != next {
+                state = next
+                stateVersion &+= 1
+                changed = true
+            }
+        }
+        lock.unlock()
+        if changed {
+            notifyLatest()
+        }
+    }
+
+    public func markNotInstalled(_ target: SwitchTarget) {
+        var changed = false
+        lock.lock()
+        targetVersions[target, default: 0] &+= 1
+        if state.installed[target] != false {
+            state.installed[target] = false
+            stateVersion &+= 1
+            changed = true
+        }
+        lock.unlock()
+        if changed {
+            notifyLatest()
+        }
+    }
+
+    private func notifyLatest() {
+        lock.lock()
+        if drainingNotifications {
+            lock.unlock()
+            return
+        }
+        drainingNotifications = true
+        while true {
+            guard stateVersion > lastNotifiedVersion else {
+                drainingNotifications = false
+                lock.unlock()
+                return
+            }
+            let snapshot = state
+            lastNotifiedVersion = stateVersion
+            lock.unlock()
+            onChange(snapshot)
+            lock.lock()
+        }
     }
 }
