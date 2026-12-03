@@ -89,21 +89,75 @@ enum StateStoreTests {
         ))
 
         store.recordCodexDenial(thread: sid, reason: "Command requires manual approval")
+        store.recordCodexDenial(thread: sid, reason: "Second command denied")
         var snap = store.getState()
         let session = try require(snap.sessions.first)
         try expectEqual(session.status, .autoApprovalFailed)
-        try expectEqual(session.unreadApprovals?.count, 1)
+        try expectEqual(session.unreadApprovals?.count, 2)
         let aid = try require(session.unreadApprovals?.first?.approvalId)
 
-        // Clearing events preserves unread approvals
-        store.clearEvents()
+        // Single acknowledge removes only that approval
+        store.acknowledgeApproval(key: session.key, id: aid)
         snap = store.getState()
         try expectEqual(snap.sessions[0].unreadApprovals?.count, 1)
 
-        // Acknowledging clears unread
-        store.acknowledgeApproval(key: session.key, id: aid)
+        // Bulk acknowledge clears all remaining unread approvals
+        store.acknowledgeAllApprovals(key: session.key)
         snap = store.getState()
         try expect(snap.sessions[0].unreadApprovals == nil)
+
+        // Internal continuation prompt preserves unread approvals; a new human prompt clears them
+        let claudeSid = "22222222-2222-3333-4444-666666666666"
+        _ = store.ingest(RawIncomingEvent(
+            agent: .claudeCode,
+            type: .userPrompt,
+            sessionId: claudeSid,
+            message: "Audit repo",
+            timestamp: ISO8601Date.string(from: now.addingTimeInterval(1))
+        ))
+        _ = store.ingest(RawIncomingEvent(
+            agent: .claudeCode,
+            type: .autoApprovalFailed,
+            sessionId: claudeSid,
+            subagentId: "s1",
+            subagentName: "Explore",
+            message: "Bash denied",
+            timestamp: ISO8601Date.string(from: now.addingTimeInterval(2))
+        ))
+        _ = store.ingest(RawIncomingEvent(
+            agent: .claudeCode,
+            type: .userPrompt,
+            sessionId: claudeSid,
+            message: "<task-notification>subagent done</task-notification>",
+            timestamp: ISO8601Date.string(from: now.addingTimeInterval(3))
+        ))
+        let claudeKey = "claude-code::\(claudeSid)"
+        let afterInternal = try require(store.getState().sessions.first { $0.key == claudeKey })
+        try expectEqual(afterInternal.unreadApprovals?.count, 1)
+
+        _ = store.ingest(RawIncomingEvent(
+            agent: .claudeCode,
+            type: .userPrompt,
+            sessionId: claudeSid,
+            message: "Continue with fix",
+            timestamp: ISO8601Date.string(from: now.addingTimeInterval(4))
+        ))
+        let afterHuman = try require(store.getState().sessions.first { $0.key == claudeKey })
+        try expect(afterHuman.unreadApprovals == nil)
+
+        // Clearing events clears unread approvals as well
+        _ = store.ingest(RawIncomingEvent(
+            agent: .claudeCode,
+            type: .autoApprovalFailed,
+            sessionId: claudeSid,
+            message: "Denied again",
+            timestamp: ISO8601Date.string(from: now.addingTimeInterval(5))
+        ))
+        try expectEqual(store.getState().sessions.first { $0.key == claudeKey }?.unreadApprovals?.count, 1)
+        store.clearEvents()
+        let afterClear = try require(store.getState().sessions.first { $0.key == claudeKey })
+        try expect(afterClear.unreadApprovals == nil)
+        try expect(afterClear.recent.isEmpty)
     }
 
     static func pinnedPersistenceReadWriteAndReadOnly() throws {

@@ -364,6 +364,11 @@ final class LightViewModel: ObservableObject {
         store.acknowledgeApproval(key: sessionKey, id: approvalId)
     }
 
+    func acknowledgeAllApprovals(sessionKey: String) {
+        guard !isReadOnly else { return }
+        store.acknowledgeAllApprovals(key: sessionKey)
+    }
+
     func effectiveJumpTarget(for session: SessionState) -> JumpTargetKind? {
         guard let kind = session.jumpTarget else { return nil }
         if let app = kind.desktopApp, !presence.isInstalled(app) {
@@ -427,6 +432,7 @@ final class LightViewModel: ObservableObject {
                 self.openInFlight.remove(key)
                 if self.openingSessionKey == key { self.openingSessionKey = nil }
                 if resultResponse.opened {
+                    self.acknowledgeAllApprovals(sessionKey: key)
                     self.closePanel()
                 } else {
                     let msg = resultResponse.message ?? "打开失败，请检查应用、分屏或系统自动化权限。"

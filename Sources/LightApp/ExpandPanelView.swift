@@ -59,12 +59,9 @@ struct ExpandPanelView: View {
 
     private var hasClearableEvents: Bool {
         vm.visibleSessions.contains { session in
-            let hasEvents = session.recent.contains { event in
-                guard let aid = event.approvalId else { return true }
-                return !(session.unreadApprovals?.contains(where: { $0.approvalId == aid }) ?? false)
-            }
-            let hasFinishedSubagents = session.subagents?.contains(where: { !$0.isRunning }) == true
-            return hasEvents || hasFinishedSubagents
+            !session.recent.isEmpty ||
+            session.unreadApprovals?.isEmpty == false ||
+            session.subagents?.contains(where: { !$0.isRunning }) == true
         }
     }
 
@@ -519,8 +516,8 @@ private struct SessionRowView: View {
                     unread: session.unreadApprovals ?? [],
                     subagents: session.subagents ?? [],
                     now: vm.now,
-                    onRead: { id in
-                        vm.acknowledgeApproval(sessionKey: session.key, approvalId: id)
+                    onAcknowledgeAll: {
+                        vm.acknowledgeAllApprovals(sessionKey: session.key)
                     }
                 )
                 .padding(.top, 10)
@@ -535,11 +532,12 @@ private struct TaskProgressView: View {
     let unread: [LightEvent]
     let subagents: [SubagentState]
     let now: Date
-    let onRead: (Int) -> Void
+    let onAcknowledgeAll: () -> Void
 
     private var inspectedState = SwiftUI.State<LightEvent?>(initialValue: nil)
     private var expandedEntryIdState = SwiftUI.State<String?>(initialValue: nil)
     private var subagentsExpandedState = SwiftUI.State<Bool>(initialValue: false)
+    private var seenUnreadState = SwiftUI.State<[LightEvent]>(initialValue: [])
     private var inspected: LightEvent? {
         get { inspectedState.wrappedValue }
         nonmutating set { inspectedState.wrappedValue = newValue }
@@ -552,48 +550,83 @@ private struct TaskProgressView: View {
         get { subagentsExpandedState.wrappedValue }
         nonmutating set { subagentsExpandedState.wrappedValue = newValue }
     }
+    private var seenUnread: [LightEvent] {
+        get { seenUnreadState.wrappedValue }
+        nonmutating set { seenUnreadState.wrappedValue = newValue }
+    }
+
+    private var displayUnread: [LightEvent] {
+        guard !seenUnread.isEmpty else { return unread }
+        var seenIds = Set<Int>()
+        var combined: [LightEvent] = []
+        for event in unread + seenUnread {
+            if let aid = event.approvalId {
+                guard seenIds.insert(aid).inserted else { continue }
+            }
+            combined.append(event)
+        }
+        return combined
+    }
+
+    private func markUnreadSeen() {
+        guard !unread.isEmpty else { return }
+        seenUnread = displayUnread
+        DispatchQueue.main.async {
+            onAcknowledgeAll()
+        }
+    }
 
     var body: some View {
-        let visible = ProgressOrder.selectVisibleProgressEvents(recent: recent, unread: unread, inspected: inspected)
-        if visible.isEmpty && subagents.isEmpty {
-            Text("暂无任务进展")
-                .font(.system(size: 11))
-                .foregroundStyle(LightTheme.textDim)
-        } else {
-            let entries = ToolActivity.toProgressEntries(visible)
-            VStack(alignment: .leading, spacing: 0) {
-                if !subagents.isEmpty {
-                    SubagentsProgressRow(
-                        subagents: subagents,
-                        now: now,
-                        isLast: entries.isEmpty,
-                        expanded: subagentsExpanded
-                    ) {
-                        subagentsExpanded.toggle()
+        let visible = ProgressOrder.selectVisibleProgressEvents(recent: recent, unread: displayUnread, inspected: inspected)
+        Group {
+            if visible.isEmpty && subagents.isEmpty {
+                Text("暂无任务进展")
+                    .font(.system(size: 11))
+                    .foregroundStyle(LightTheme.textDim)
+            } else {
+                let entries = ToolActivity.toProgressEntries(visible)
+                VStack(alignment: .leading, spacing: 0) {
+                    if !subagents.isEmpty {
+                        SubagentsProgressRow(
+                            subagents: subagents,
+                            now: now,
+                            isLast: entries.isEmpty,
+                            expanded: subagentsExpanded,
+                            onFailureInspect: markUnreadSeen
+                        ) {
+                            subagentsExpanded.toggle()
+                        }
                     }
-                }
-                ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
-                    ProgressEntryRow(
-                        entry: entry,
-                        isLast: idx == entries.count - 1,
-                        expanded: expandedEntryId == entry.id
-                    ) {
-                        let opening = expandedEntryId != entry.id
-                        expandedEntryId = opening ? entry.id : nil
-                        if opening, let first = entry.events.first {
-                            if let aid = first.approvalId {
-                                inspected = first
-                                if unread.contains(where: { $0.approvalId == aid }) {
-                                    onRead(aid)
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+                        ProgressEntryRow(
+                            entry: entry,
+                            isLast: idx == entries.count - 1,
+                            expanded: expandedEntryId == entry.id
+                        ) {
+                            let opening = expandedEntryId != entry.id
+                            expandedEntryId = opening ? entry.id : nil
+                            if opening, let first = entry.events.first {
+                                if first.approvalId != nil {
+                                    inspected = first
+                                    markUnreadSeen()
+                                } else {
+                                    inspected = nil
                                 }
                             } else {
                                 inspected = nil
                             }
-                        } else {
-                            inspected = nil
                         }
                     }
                 }
+            }
+        }
+        .onAppear {
+            markUnreadSeen()
+        }
+        .onChange(of: recent.isEmpty) { _, isEmpty in
+            if isEmpty && unread.isEmpty {
+                seenUnread = []
+                inspected = nil
             }
         }
     }
@@ -605,6 +638,7 @@ private struct SubagentsProgressRow: View {
     let now: Date
     let isLast: Bool
     let expanded: Bool
+    let onFailureInspect: () -> Void
     let onToggle: () -> Void
 
     private var accent: Color? {
@@ -675,7 +709,7 @@ private struct SubagentsProgressRow: View {
                 .accessibilityIdentifier("subagents-group")
 
                 if expanded {
-                    SubagentsListView(subagents: subagents, now: now)
+                    SubagentsListView(subagents: subagents, now: now, onFailureInspect: onFailureInspect)
                         .padding(.bottom, 6)
                 }
             }
@@ -687,6 +721,7 @@ private struct SubagentsListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let subagents: [SubagentState]
     let now: Date
+    let onFailureInspect: () -> Void
 
     private var showCompletedState = SwiftUI.State(initialValue: false)
     private var openFailureIdState = SwiftUI.State<String?>(initialValue: nil)
@@ -809,7 +844,11 @@ private struct SubagentsListView: View {
             VStack(alignment: .leading, spacing: 3) {
                 if hasDetail {
                     Button {
-                        openFailureId = isOpen ? nil : sub.id
+                        let opening = !isOpen
+                        openFailureId = opening ? sub.id : nil
+                        if opening {
+                            onFailureInspect()
+                        }
                     } label: {
                         header
                     }

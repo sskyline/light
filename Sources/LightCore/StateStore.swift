@@ -455,6 +455,9 @@ public final class StateStore: @unchecked Sendable {
             if let denial {
                 return [denial] + (prev?.state.unreadApprovals ?? [])
             }
+            if evt.type == .userPrompt && !isInternalPrompt {
+                return nil
+            }
             return prev?.state.unreadApprovals
         }()
 
@@ -1072,6 +1075,21 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
+    public func acknowledgeAllApprovals(key: String) {
+        queue.sync {
+            guard var stored = sessions[key],
+                  stored.state.unreadApprovals?.isEmpty == false else {
+                return
+            }
+            stored.state.unreadApprovals = nil
+            sessions[key] = stored
+            if gcTimers[key] == nil {
+                scheduleGcLocked(for: key)
+            }
+            publishStateLocked(immediate: true)
+        }
+    }
+
     @discardableResult
     public func setPinned(key: String, pinned: Bool) -> Bool {
         queue.sync {
@@ -1110,8 +1128,9 @@ public final class StateStore: @unchecked Sendable {
             var anyPinned = false
             for key in sessionOrder {
                 guard var stored = sessions[key] else { continue }
-                stored.state.recent = Array((stored.state.unreadApprovals ?? []).prefix(Self.recentCap))
-                // Clear completed subagents while preserving running subagents.
+                stored.state.unreadApprovals = nil
+                stored.state.recent = []
+                // Clear completed and failed subagents while preserving running subagents.
                 let finishedIds = stored.subagents.compactMap { $0.value.isRunning ? nil : $0.key }
                 for sid in finishedIds {
                     cancelSubagentTimerLocked(parentKey: key, subagentId: sid)
@@ -1120,6 +1139,9 @@ public final class StateStore: @unchecked Sendable {
                 stored.state.subagents = Self.sortedSubagents(stored.subagents)
                 if stored.state.isPinned { anyPinned = true }
                 sessions[key] = stored
+                if gcTimers[key] == nil {
+                    scheduleGcLocked(for: key)
+                }
             }
             if anyPinned { savePinnedSessionsLocked() }
             publishStateLocked(immediate: true)
