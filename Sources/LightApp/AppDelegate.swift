@@ -419,7 +419,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if statusItem.button?.image == nil {
             statusItem.button?.image = NSImage(systemSymbolName: "capsule.fill", accessibilityDescription: "Light")
         }
-        statusItem.button?.toolTip = "Light"
         statusItem.button?.setAccessibilityLabel("Light")
         rebuildMenu()
     }
