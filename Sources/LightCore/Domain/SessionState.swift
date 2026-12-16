@@ -44,6 +44,11 @@ public struct SubagentState: Codable, Equatable, Hashable, Identifiable, Sendabl
 
 public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String { key }
+    /// Only expose a verified provider UUID for copying. The legacy sessionId is abbreviated.
+    public var sessionUUID: String? {
+        guard let identity = SessionIdentity(key: key), identity.agent == agent else { return nil }
+        return identity.metadataID
+    }
     public var key: String
     public var agent: AgentId
     public var sessionId: String

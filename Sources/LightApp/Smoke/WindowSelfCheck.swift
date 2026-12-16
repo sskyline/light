@@ -342,6 +342,14 @@ extension FloatingWindows {
                     return smokeButton(pinButton, in: panel) != nil
                 }
                 guard let chats = dropdownPanel else { fatalError("Smoke chats missing") }
+                guard smokeButton("session-actions-" + firstKey, in: chats) != nil,
+                      let uuid = vm.list.visible.first(where: { $0.key == firstKey })?.sessionUUID else {
+                    fatalError("Smoke session ID missing")
+                }
+                let testClipboard = NSPasteboard.withUniqueName()
+                SessionActionsMenu.copy(uuid, to: testClipboard)
+                precondition(testClipboard.string(forType: .string) == first)
+                testClipboard.releaseGlobally()
                 _ = smokeButton(pinButton, in: chats)?.accessibilityPerformPress?()
                 await waitFor("pin affects only the selected chat") {
                     vm.list.visible.filter(\.isPinned).map(\.key) == [firstKey]

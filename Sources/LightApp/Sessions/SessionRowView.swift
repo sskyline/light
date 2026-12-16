@@ -153,24 +153,9 @@ struct SessionRowView: View {
 
                 HStack(spacing: 0) {
                     if expanded {
-                        Menu {
-                            Button("从列表移除", role: .destructive) {
-                                vm.removeSession(session.key)
-                            }
-                            .disabled(vm.isReadOnly)
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(vm.isReadOnly ? LightTheme.textDim.opacity(0.35) : LightTheme.textDim)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
+                        SessionActionsMenu(session: session, readOnly: vm.isReadOnly) {
+                            vm.removeSession(session.key)
                         }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .disabled(vm.isReadOnly)
-                        .accessibilityLabel("会话更多操作")
-                        .help("会话更多操作")
                     }
 
                     let showPin = session.isPinned || hovered || expanded

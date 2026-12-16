@@ -8,6 +8,7 @@ enum NavigationRequestTests {
         ("Navigation.reopenedPaneCannotReplaceNewHost", reopenedPaneCannotReplaceNewHost),
         ("Navigation.reusedKeyInvalidatesRequest", reusedKeyInvalidatesRequest),
         ("Navigation.manyChatsInSameWorkspace", manyChatsInSameWorkspace),
+        ("Navigation.copyOnlyKnownSessionUUIDs", copyOnlyKnownSessionUUIDs),
         ("Navigation.terminalValidationAndExplicitDetach", terminalValidationAndExplicitDetach)
     ]
 
@@ -118,9 +119,25 @@ enum NavigationRequestTests {
             let request = try require(store.navigationRequest(for: row))
             let context = try require(store.navigationContext(request))
             let id = try require(ids.first { "codex::" + $0 == row.key })
+            try expectEqual(row.sessionUUID, id)
             try expectEqual(context.target, .codex(id: id))
             try expectEqual(context.resume, ResumeSpec(agent: .codex, sessionId: id, cwd: "/tmp"))
         }
+    }
+
+    private static func copyOnlyKnownSessionUUIDs() throws {
+        let store = StateStore()
+        let uuid = UUID().uuidString
+        store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: uuid))
+        var row = try require(store.getState().sessions.first)
+        try expectEqual(row.sessionUUID, uuid.lowercased())
+        try expect(row.sessionId != row.sessionUUID)
+        row.key = "codex::" + uuid
+        try expect(row.sessionUUID == nil)
+        row.key = "claude-code::custom-id"
+        try expect(row.sessionUUID == nil)
+        row.key = "claude-code::default"
+        try expect(row.sessionUUID == nil)
     }
 
     private static func terminalValidationAndExplicitDetach() throws {
