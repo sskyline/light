@@ -29,6 +29,10 @@ public final class StateStore: @unchecked Sendable {
     private lazy var deadlines = SessionDeadlines(queue: queue) { [weak self] in self?.expireDeadlines() }
     private var pendingPublish: DispatchWorkItem?
     private var lastPublishedAt: TimeInterval?
+    private var delivering = false
+    private var nextDelivery: DeliveryPriority?
+
+    private enum DeliveryPriority { case normal, immediate }
     private let pins = PinStorage()
     private var coordinator: SessionCoordinator?
     private var changeHandler: (@MainActor @Sendable (AppStateSnapshot) -> Void)?
@@ -38,7 +42,15 @@ public final class StateStore: @unchecked Sendable {
 
     public var onStateChanged: (@MainActor @Sendable (AppStateSnapshot) -> Void)? {
         get { queue.sync { changeHandler } }
-        set { queue.sync { changeHandler = newValue } }
+        set {
+            queue.sync {
+                pendingPublish?.cancel()
+                pendingPublish = nil
+                nextDelivery = nil
+                lastPublishedAt = nil
+                changeHandler = newValue
+            }
+        }
     }
 
     public var onEvent: (@Sendable (LightEvent) -> Void)? {
@@ -251,6 +263,12 @@ public final class StateStore: @unchecked Sendable {
 
     func publish(immediate: Bool) {
         guard let callback = changeHandler else { return }
+        // A busy main thread may fall behind the Hook stream. Keep one in-flight snapshot
+        // and the highest priority of changes since it was taken. Events still arrive individually.
+        if delivering {
+            if immediate || nextDelivery == nil { nextDelivery = immediate ? .immediate : .normal }
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let remaining = (lastPublishedAt ?? -.infinity) + Self.publishIntervalSeconds - now
         if immediate || remaining <= 0 {
@@ -258,12 +276,23 @@ public final class StateStore: @unchecked Sendable {
             pendingPublish = nil
             lastPublishedAt = now
             let snapshot = snapshot()
-            DispatchQueue.main.async { callback(snapshot) }
+            delivering = true
+            DispatchQueue.main.async { [weak self] in
+                callback(snapshot)
+                self?.queue.async { [weak self] in self?.didDeliver() }
+            }
         } else if pendingPublish == nil {
             let item = DispatchWorkItem { [weak self] in self?.publish(immediate: true) }
             pendingPublish = item
             queue.asyncAfter(deadline: .now() + remaining, execute: item)
         }
+    }
+
+    private func didDeliver() {
+        delivering = false
+        guard let priority = nextDelivery else { return }
+        nextDelivery = nil
+        publish(immediate: priority == .immediate)
     }
 
     public func configurePersistence(pinnedFilePath: String, mode: PersistenceMode) {

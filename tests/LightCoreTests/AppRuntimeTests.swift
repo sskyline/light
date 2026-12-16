@@ -7,7 +7,8 @@ enum AppRuntimeTests {
         ("Runtime.profileIsolation", profileIsolation),
         ("Runtime.exclusiveWriterAndRestart", exclusiveWriterAndRestart),
         ("Runtime.discardsStoppedRunCallbacks", discardsStoppedRunCallbacks),
-        ("Runtime.workspacesFollowEventTime", workspacesFollowEventTime)
+        ("Runtime.workspacesFollowEventTime", workspacesFollowEventTime),
+        ("Runtime.slowConsumerKeepsLatestState", slowConsumerKeepsLatestState)
     ]
 
     private static func withProfile(_ run: @MainActor (RuntimeConfiguration) throws -> Void) throws {
@@ -90,6 +91,28 @@ enum AppRuntimeTests {
             try expect(!snapshots.isEmpty && snapshots.allSatisfy { $0.sessions.isEmpty })
             try expect(runtime.store.getState().sessions.isEmpty)
         }
+    }
+
+    private static func slowConsumerKeepsLatestState() throws {
+        let store = StateStore()
+        var delivered: [AppStateSnapshot] = []
+        let events = DispatchSemaphore(value: 0)
+        store.onEvent = { _ in events.signal() }
+        store.onStateChanged = { delivered.append($0) }
+        // Do not service the main run loop until all Hooks have completed.
+        for n in 0..<1000 {
+            store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: "burst", message: "Prompt \(n)"))
+        }
+        store.ingest(RawIncomingEvent(agent: .codex, type: .toolUse, sessionId: "burst", tool: "build"))
+        for _ in 0..<1001 { try expectEqual(events.wait(timeout: .now()), .success) }
+        let expected = store.getState()
+        let limit = Date().addingTimeInterval(3)
+        while delivered.last != expected && Date() < limit {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        try expectEqual(delivered.count, 2)
+        try expectEqual(delivered.last?.sessions.first?.lastPrompt, "Prompt 999")
+        try expectEqual(delivered.last?.sessions.first?.currentTool, "build")
     }
 
     private static func workspacesFollowEventTime() throws {
