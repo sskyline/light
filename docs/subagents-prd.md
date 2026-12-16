@@ -1,5 +1,7 @@
 # PRD · 子 Agent 并发聚合与父子会话管理
 
+> 本文保留最初的设计和验收场景。当前代码路径、职责划分和验证方法见[原生架构说明](architecture.md)。
+
 | 项目 | 内容 |
 |---|---|
 | 目标分支 | `feat/macos-native-swift`（原生 Swift 架构） |

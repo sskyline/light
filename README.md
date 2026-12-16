@@ -1,8 +1,20 @@
 # Light
 
-Light 是一个常驻菜单栏的原生 macOS 桌面状态胶囊。全量采用 Swift（SwiftUI + AppKit + Network.framework + SQLite3）构建，单进程零浏览器引擎、零 Node.js 运行时依赖，实时显示 Claude Code、Codex 和 Antigravity 的会话进展。
+Light 常驻 macOS 菜单栏。桌面胶囊显示 Claude Code、Codex 和 Antigravity 的工作状态。点开胶囊可以查看每个会话的工具活动、子代理和自动审批失败原因。
 
-需要 macOS 14 或更新版本以及 Xcode Command Line Tools。在仓库根目录运行：
+## 使用
+
+从菜单栏打开「连接与诊断」，点击「接入 Hooks」。Light 会备份要修改的配置，并把内置的 `light-hook` 安装到 `~/Library/Application Support/Light/hooks/`。运行时无需 Node.js。
+
+- 同一个工作区可以开多个会话。同一 Agent 有同名会话时，面板会显示短标识。展开会话后，在「…」中可以复制该会话的完整 UUID。
+- 点击图钉保留会话。点击箭头可跳回支持的应用或终端。悬停在箭头上可查看目标。
+- 要在登录 macOS 后自动启动 Light，请从「应用程序」文件夹打开 Light，在菜单栏勾选「开机启动」。再次点击可关闭。若显示「需系统批准」，点击该项可前往系统设置。
+
+## 开发
+
+Light 用 SwiftUI 绘制界面，用 AppKit 管理浮窗、菜单和鼠标交互。会话状态、跳转与存储的分工见[原生架构说明](docs/architecture.md)。
+
+开发需要 macOS 14 或更新版本及 Xcode Command Line Tools。在仓库根目录运行以下命令。
 
 ```sh
 make run
@@ -10,14 +22,11 @@ make run
 
 日常开发使用 `make run`。它会启动 `.build/dev/Light.app`。代码、资源和工具链都相同时直接复用已有的 Debug 包。修改 Swift 代码后，在终端按 `Ctrl+C`，再运行一次 `make run`，SwiftPM 会增量编译。
 
-或使用 SwiftPM / 脚本命令：
+| 命令 | 用途 |
+| --- | --- |
+| `make test` | 运行会话、并发、存储、本地服务、导航及 Hook 命令行测试 |
+| `make build` | 打包 `release/macos/Light.app`，内置原生 `light-hook` |
+| `make smoke` | 在临时目录和随机端口启动打包后的应用，检查浮窗、会话操作和本地服务 |
+| `make benchmark` | 使用模拟数据测量事件处理、列表构建和标题读取的耗时 |
 
-- `make test` — 增量编译后运行核心逻辑、HTTP 服务、SQLite 查询、终端导航与 `light-hook` 端到端测试。
-- `make build`（或 `./scripts/build.sh release`）— 编译并打包 `release/macos/Light.app`（内置原生 `light-hook` CLI）。
-- `make smoke`（或 `./scripts/smoke.sh`）— 启动 `Light.app --smoke-test`，验证浮窗渲染、`/health`、`/event`、`/state` 及内存占用。
-
-点击菜单栏中的 Light 图标，选择「连接与诊断」即可一键接入 Hooks（将原生 `light-hook` 释放至 `~/Library/Application Support/Light/hooks/light-hook`，目标机器无需安装 Node.js）。展开桌面胶囊可查看工具活动和审批失败原因、固定会话或跳回原应用和终端。
-
-要在登录 macOS 后自动启动 Light，请从「应用程序」文件夹打开 Light，点击菜单栏中的 Light 图标，勾选「开机启动」。再次点击可关闭。如果菜单显示「需系统批准」，点击该项即可前往系统设置，允许 Light 在登录时打开。
-
-[接入 Hooks](docs/hooks.md) · [产品说明](docs/product.md) · [MIT 许可](LICENSE)
+[接入 Hooks](docs/hooks.md) · [文档索引](docs/README.md) · [MIT 许可](LICENSE)
