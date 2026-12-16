@@ -61,6 +61,30 @@ public struct SessionList: Sendable {
         return nil
     }
 
+    /// Only show extra identifiers for indistinguishable rows. Never use them for actions.
+    public func duplicateLabels() -> [String: String] {
+        struct Label: Hashable {
+            let agent: AgentId
+            let name: String
+        }
+        let buckets = Dictionary(grouping: visible) { row in
+            Label(agent: row.agent, name: (title(for: row) ?? row.agent.fullName).lowercased())
+        }
+        var result: [String: String] = [:]
+        for rows in buckets.values where rows.count > 1 {
+            let keys = rows.map(\.key).sorted()
+            let ids = keys.compactMap { SessionIdentity(key: $0)?.metadataID }
+            // UUID prefixes often share a timestamp. Prefer a suffix and extend it on collision.
+            // Opaque legacy IDs are never exposed. Their order is independent of activity.
+            let suffixes = [4, 6, 8].lazy.map { length in ids.map { String($0.suffix(length)) } }
+            let labels = suffixes.first { Set($0).count == keys.count }
+            for (i, key) in keys.enumerated() {
+                result[key] = labels?[i] ?? String(i + 1)
+            }
+        }
+        return result
+    }
+
     public func title(for session: SessionState) -> String? {
         let prompt = session.lastPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = metadata[session.key]?.title ?? prompt?.split(whereSeparator: \.isNewline).first.map(String.init)

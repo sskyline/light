@@ -5,6 +5,7 @@ struct SessionRowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let vm: LightViewModel
     let session: SessionState
+    let shortID: String?
     let expanded: Bool
     var group: SessionGroup? = nil
     let toggle: () -> Void
@@ -47,7 +48,7 @@ struct SessionRowView: View {
 
     var body: some View {
         let title = vm.list.title(for: session)
-        let agentName = session.agent.fullName
+        let agentName = session.agent.fullName + (shortID.map { " #\($0)" } ?? "")
         let idle = activity.status == .idle
         let jumpTarget = vm.effectiveJumpTarget(for: session)
         let jumpLabel = jumpTarget?.label(idle: idle)
@@ -168,6 +169,8 @@ struct SessionRowView: View {
                         .menuIndicator(.hidden)
                         .fixedSize()
                         .disabled(vm.isReadOnly)
+                        .accessibilityLabel("会话更多操作")
+                        .help("会话更多操作")
                     }
 
                     let showPin = session.isPinned || hovered || expanded
@@ -182,7 +185,11 @@ struct SessionRowView: View {
                             .contentShape(Rectangle())
                     }
                     .opacity(showPin ? (vm.isReadOnly ? 0.45 : 1) : 0)
+                    .disabled(vm.isReadOnly)
                     .allowsHitTesting(showPin && !vm.isReadOnly)
+                    .accessibilityHidden(!showPin)
+                    .accessibilityLabel(session.isPinned ? "取消固定" : "固定会话")
+                    .accessibilityIdentifier("pin-" + session.key)
                     .help(session.isPinned ? "取消固定" : "固定会话（免自动清理）")
 
                     // Keep the slot even when there is no jump target so the

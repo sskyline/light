@@ -6,6 +6,7 @@ struct SessionGroupView: View {
     let vm: LightViewModel
     let group: SessionGroup
     let selected: String?
+    let labels: [String: String]
     private var showOlderChildrenState = SwiftUI.State(initialValue: false)
     private var showOlderChildren: Bool {
         get { showOlderChildrenState.wrappedValue }
@@ -29,13 +30,13 @@ struct SessionGroupView: View {
         let hiddenCount = max(0, group.children.count - visibleChildren.count)
 
         VStack(alignment: .leading, spacing: 6) {
-            SessionRowView(vm: vm, session: group.root, expanded: expanded,
+            SessionRowView(vm: vm, session: group.root, shortID: labels[group.id], expanded: expanded,
                            group: group.children.isEmpty ? nil : group) {
                 vm.selection = expanded ? .collapsed : .selected(group.id)
             }
             if expanded {
                 ForEach(visibleChildren) { child in
-                    SessionRowView(vm: vm, session: child, expanded: selected == child.key) {
+                    SessionRowView(vm: vm, session: child, shortID: labels[child.key], expanded: selected == child.key) {
                         vm.selection = .selected(selected == child.key ? group.id : child.key)
                     }
                     .padding(.leading, 14)

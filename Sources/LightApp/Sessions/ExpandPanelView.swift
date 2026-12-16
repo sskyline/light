@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ExpandPanelView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let isAboveCapsule: Bool
     let vm: LightViewModel
     let maxHeight: CGFloat
@@ -30,7 +31,7 @@ struct ExpandPanelView: View {
         .frame(minHeight: 0, maxHeight: .infinity, alignment: isAboveCapsule ? .bottom : .top)
         .background {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LightTheme.panelTint)
+                .fill(reduceTransparency ? LightTheme.opaquePanel : LightTheme.panelTint)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .fill(LightTheme.glassSheen)
@@ -62,6 +63,7 @@ struct ExpandPanelView: View {
         let idle = vm.list.idleGroups
         let hasClearableEvents = vm.list.hasClearableEvents
         let selected = vm.expandedSessionKey
+        let labels = vm.list.duplicateLabels()
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("会话")
@@ -76,7 +78,7 @@ struct ExpandPanelView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(LightTheme.warning.opacity(0.12), in: Capsule())
-                        .help("端口或数据目录已被另一个 Light 占用，当前窗口为只读模式")
+                        .help(vm.serviceStatus.status)
                 }
 
                 Spacer()
@@ -101,6 +103,7 @@ struct ExpandPanelView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(!hasClearableEvents || vm.isReadOnly)
+                .accessibilityLabel("会话列表更多操作")
                 .help("会话列表更多操作")
             }
             .frame(minHeight: 26)
@@ -118,7 +121,7 @@ struct ExpandPanelView: View {
                     if !active.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             ForEach(active) { group in
-                                SessionGroupView(vm: vm, group: group, selected: selected)
+                                SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
                             }
                         }
                     }
@@ -163,7 +166,7 @@ struct ExpandPanelView: View {
                             if vm.showIdleSessions {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ForEach(idle) { group in
-                                        SessionGroupView(vm: vm, group: group, selected: selected)
+                                        SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
                                     }
                                 }
                                 .padding(.top, 8)
@@ -208,6 +211,7 @@ private struct DiagnosticsIconButton: View {
         .onHover { inside in
             hovered = inside
         }
+        .accessibilityLabel("连接与诊断")
         .help("连接与诊断")
     }
 }

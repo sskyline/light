@@ -8,7 +8,8 @@ enum SessionGroupTests {
         ("SessionGroup.childrenAndOrdering", childrenAndOrdering),
         ("SessionGroup.activityTimeLabels", activityTimeLabels),
         ("SessionGroup.selectionAndClockPolicy", selectionAndClockPolicy),
-        ("SessionGroup.timestampCompatibility", timestampCompatibility)
+        ("SessionGroup.timestampCompatibility", timestampCompatibility),
+        ("SessionGroup.identifiesOnlyMatchingTitles", identifiesOnlyMatchingTitles)
     ]
 
     static func quoteLookup() throws {
@@ -67,6 +68,23 @@ enum SessionGroupTests {
         try expectEqual(SessionSelection.selected("idle").expandedKey(in: alert, showIdle: false), "error")
         try expectEqual(SessionSelection.selected("gone").expandedKey(in: busy, showIdle: true), "work")
         try expect(SessionSelection.collapsed.expandedKey(in: busy, showIdle: true) == nil)
+    }
+
+    static func identifiesOnlyMatchingTitles() throws {
+        func row(_ id: String, title: String?, agent: AgentId = .codex) -> SessionState {
+            SessionState(key: agent.rawValue + "::" + id, agent: agent, sessionId: Validation.shortSessionId(id),
+                         status: .working, lastPrompt: title, lastEventAt: "2026-12-02T06:25:00Z")
+        }
+        let a = row("11111111-1111-1111-1111-11111111abcd", title: "Refactor")
+        let b = row("11111111-1111-1111-1111-11111122abcd", title: "refactor")
+        let c = row("11111111-1111-1111-1111-11111133abcd", title: "Refactor", agent: .claudeCode)
+        let other = row("different", title: "Release")
+        let expected = [a.key: "11abcd", b.key: "22abcd"]
+        try expectEqual(SessionList(AppStateSnapshot(sessions: [a, b, c, other])).duplicateLabels(), expected)
+        try expectEqual(SessionList(AppStateSnapshot(sessions: [other, b, a, c])).duplicateLabels(), expected)
+        try expect(SessionList(AppStateSnapshot(sessions: [a, c])).duplicateLabels().isEmpty)
+        let opaque = [row("one", title: nil), row("two", title: nil)]
+        try expectEqual(Set(SessionList(AppStateSnapshot(sessions: opaque)).duplicateLabels().values), ["1", "2"])
     }
 
     static func timestampCompatibility() throws {

@@ -8,6 +8,8 @@ struct CapsuleView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     private var pillWidth = SwiftUI.State(initialValue: CGFloat(56))
     private var windowWidth = SwiftUI.State(initialValue: CGFloat(56))
 
@@ -23,6 +25,7 @@ struct CapsuleView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Light 会话")
                     .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { vm.clickCapsule(agent: nil) }
                     .onTapGesture {
                         vm.clickCapsule(agent: nil)
                     }
@@ -77,9 +80,15 @@ struct CapsuleView: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var capsuleColor: Color {
+        let highlighted = vm.isHoveringCapsule || vm.isPanelOpen
+        if reduceTransparency { return highlighted ? LightTheme.opaqueHover : LightTheme.opaquePanel }
+        return highlighted ? LightTheme.capsuleHover : LightTheme.capsule
+    }
+
     private var capsuleBackground: some View {
         Capsule(style: .continuous)
-            .fill((vm.isHoveringCapsule || vm.isPanelOpen) ? LightTheme.capsuleHover : LightTheme.capsule)
+            .fill(capsuleColor)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: vm.isHoveringCapsule || vm.isPanelOpen)
             .overlay(
                 Capsule(style: .continuous)

@@ -9,6 +9,8 @@ struct StableLabelButtonStyle: ButtonStyle {
 }
 
 enum LightTheme {
+    static let opaquePanel = Color(red: 24 / 255, green: 26 / 255, blue: 31 / 255)
+    static let opaqueHover = Color(red: 34 / 255, green: 36 / 255, blue: 42 / 255)
     static let panelTint = Color(red: 24 / 255, green: 26 / 255, blue: 31 / 255, opacity: 0.90)
     static let capsule = Color(red: 23 / 255, green: 25 / 255, blue: 30 / 255, opacity: 0.84)
     static let capsuleHover = Color(red: 34 / 255, green: 36 / 255, blue: 42 / 255, opacity: 0.90)

@@ -16,6 +16,25 @@ extension FloatingWindows {
         }
     }
 
+    /// Optional snapshots of our isolated test windows. Never capture the user's desktop.
+    private func capture(_ name: String, in panel: NSWindow) {
+        let configuration = vm.runtime.configuration
+        guard configuration.isSmokeTest, configuration.homeOverride != nil, !vm.isReadOnly,
+              let directory = configuration.environment["LIGHT_TEST_ARTIFACTS"], !directory.isEmpty else { return }
+        guard let view = panel.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            fatalError("Failed to read test window \(name)")
+        }
+        view.cacheDisplay(in: view.bounds, to: image)
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard let png = image.representation(using: .png, properties: [:]) else { fatalError("Failed to encode \(name)") }
+            try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
+        } catch {
+            fatalError("Cannot save \(name): \(error)")
+        }
+    }
+
     private func postSmokeMouse(_ type: NSEvent.EventType, at location: CGPoint, in panel: NSWindow? = nil) {
         guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: (panel ?? capsulePanel).windowNumber,
@@ -132,7 +151,7 @@ extension FloatingWindows {
             placeCapsule(at: savedAnchor, in: area)
             await waitFor("panel closes after the click") { dropdownPanel == nil }
             let id = "smoke-capsule"
-            vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id))
+            vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id, message: "检查会话跳转和未读提醒"))
             await waitFor("Codex working label fits") { capsulePanel.frame.width > 110 }
             let singleWidth = capsulePanel.frame.width
             vm.clock.now = Date().addingTimeInterval(3 * 60 + 18)
@@ -159,11 +178,11 @@ extension FloatingWindows {
                 fatalError("Uneven capsule text margins: \(left) and \(rightMargin) px")
             }
             vm.clock.now = Date()
-            vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: id))
+            vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: id, message: "整理本周迭代计划"))
             await waitFor("two agent labels fit") { capsulePanel.frame.width > singleWidth + 65 }
             let twoAgentWidth = capsulePanel.frame.width
             vm.store.ingest(RawIncomingEvent(agent: .codex, type: .toolUse, sessionId: id,
-                                             tool: "bash", message: "test command with details"))
+                                             tool: "bash", message: "bash: swift build --configuration debug"))
             try? await Task.sleep(for: .milliseconds(260)) // Allow the capsule width transition to finish.
             let codexButton = CGPoint(x: twoAgentWidth - singleWidth / 2, y: capsulePanel.frame.height / 2)
             postSmokeMouse(.leftMouseDown, at: codexButton)
@@ -181,6 +200,8 @@ extension FloatingWindows {
             let codexHeight = panel.frame.height
             // Hold the old window height to inspect the frame before AppKit resizes.
             try? await Task.sleep(for: .milliseconds(260))
+            capture("capsule", in: capsulePanel)
+            capture("sessions", in: panel)
             @MainActor func headingY() -> CGFloat? {
                 smokeButton("session-list-heading", in: panel)?.accessibilityFrame?().midY
             }
@@ -224,6 +245,8 @@ extension FloatingWindows {
                 fputs("Smoke test failed: reopen, visible=\(dropdownPanel?.isVisible == true), open=\(vm.isPanelOpen), diagnostics=\(vm.showingDiagnostics)\n", stderr)
                 exit(1)
             }
+            await waitFor("diagnostics report") { vm.diagnostics.report != nil }
+            capture("diagnostics", in: reopened)
             await pressSmokeLabel("refresh-diagnostics", in: reopened)
             await Task.yield()
             vm.closePanel()
@@ -293,10 +316,45 @@ extension FloatingWindows {
                 await waitFor("expanding subagents-group grows panel") {
                     subPanel.frame.height > subCollapsedHeight + 8
                 }
+                try? await Task.sleep(for: .milliseconds(210))
+                capture("subagents", in: subPanel)
                 vm.closePanel()
                 await waitFor("subagent panel closes") { dropdownPanel == nil }
                 vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: codexRoot))
                 await waitFor("capsule shrinks after Codex subagent test") { capsulePanel.frame.width == 56 }
+            }
+            if !vm.isReadOnly, vm.runtime.configuration.homeOverride != nil {
+                let first = "11111111-1111-1111-1111-111111111af4"
+                let second = "11111111-1111-1111-1111-11111111a721"
+                let firstKey = "codex::" + first
+                for id in [first, second] {
+                    vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id,
+                                                     cwd: "/tmp/light-demo", message: "检查会话跳转和未读提醒"))
+                }
+                await waitFor("two distinguishable chats in one workspace") {
+                    vm.list.duplicateLabels() == [firstKey: "1af4", "codex::" + second: "a721"]
+                }
+                vm.selection = .selected(firstKey)
+                vm.openPanel()
+                let pinButton = "pin-" + firstKey
+                await waitFor("pin command available") {
+                    guard let panel = dropdownPanel else { return false }
+                    return smokeButton(pinButton, in: panel) != nil
+                }
+                guard let chats = dropdownPanel else { fatalError("Smoke chats missing") }
+                _ = smokeButton(pinButton, in: chats)?.accessibilityPerformPress?()
+                await waitFor("pin affects only the selected chat") {
+                    vm.list.visible.filter(\.isPinned).map(\.key) == [firstKey]
+                }
+                try? await Task.sleep(for: .milliseconds(220))
+                capture("same-workspace", in: chats)
+                _ = smokeButton(pinButton, in: chats)?.accessibilityPerformPress?()
+                await waitFor("unpin the selected chat") { !vm.list.visible.contains(where: \.isPinned) }
+                vm.closePanel()
+                for id in [first, second] {
+                    vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: id))
+                }
+                await waitFor("test chats are gone") { vm.list.visible.isEmpty && capsulePanel.frame.width == 56 }
             }
             FileHandle.standardOutput.write(Data("LIGHT_SMOKE_WIDTHS=56,\(singleWidth),\(twoAgentWidth),56\nLIGHT_SMOKE_UI_OK=1\n".utf8))
         }
