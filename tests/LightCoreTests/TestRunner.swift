@@ -34,6 +34,15 @@ typealias LightTest = (String, @MainActor () throws -> Void)
 @main @MainActor
 struct LightTestRunner {
     static func main() {
+        if CommandLine.arguments.dropFirst() == ["--benchmark"] {
+            do { try SessionBenchmarks.run() }
+            catch {
+                fputs("Benchmark failed: \(error)\n", stderr)
+                exit(1)
+            }
+            return
+        }
+
         let registered: [LightTest] =
             SessionGroupTests.allTests +
             SubagentTests.allTests +
