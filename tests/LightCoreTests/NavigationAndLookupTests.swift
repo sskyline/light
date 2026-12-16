@@ -7,8 +7,7 @@ enum NavigationAndLookupTests {
     static let allTests: [(String, () throws -> Void)] = [
         ("Navigation.shellQuoteAndBuildResumeCommand", shellQuoteAndBuildResumeCommand),
         ("Navigation.antigravityFallsBackToApp", antigravityFallsBackToApp),
-        ("Navigation.paseoOpensMatchingSession", paseoOpensMatchingSession),
-        ("Navigation.paseoIndexCoalescesConcurrentScans", paseoIndexCoalescesConcurrentScans),
+        ("Navigation.codexUsesThreadWithoutDesktopLookup", codexUsesThreadWithoutDesktopLookup),
         ("Navigation.forcedRefreshOverridesInFlightLookupAndPublishes", forcedRefreshOverridesInFlightLookupAndPublishes),
         ("RexNavigation.focusesLiveBlock", rexNavigationFocusesLiveBlock),
         ("RexNavigation.resolvesBlockOnlyTarget", resolvesBlockOnlyTarget),
@@ -63,286 +62,33 @@ enum NavigationAndLookupTests {
         try expect(result.opened && !result.reopened)
     }
 
-    static func paseoOpensMatchingSession() throws {
-        let fileManager = FileManager.default
-        let home = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let records = home.appendingPathComponent(".paseo/agents/project")
-        try fileManager.createDirectory(at: records, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: home) }
-        let server = "srv_local"
-        let agentId = UUID().uuidString.lowercased()
-        let sessionId = UUID().uuidString.lowercased()
-        let key = "codex::" + sessionId
-        let record = records.appendingPathComponent(agentId + ".json")
-        try (server + "\n").write(to: home.appendingPathComponent(".paseo/server-id"), atomically: true, encoding: .utf8)
-        func writeRecord(archivedAt: String?) throws {
-            var fields: [String: Any] = [
-                "id": agentId,
-                "persistence": ["provider": "codex", "sessionId": sessionId.uppercased()]
-            ]
-            fields["archivedAt"] = archivedAt
-            try JSONSerialization.data(withJSONObject: fields).write(to: record, options: .atomic)
-        }
-        try writeRecord(archivedAt: nil)
-
-        let lookup = PaseoDestinationLookup(homeDir: home.path)
-        let target = JumpTarget.paseo(serverId: server, id: agentId)
-        try expectEqual(lookup.lookup(agent: .codex, sessionId: sessionId), target)
-        try expect(lookup.lookup(agent: .claudeCode, sessionId: sessionId) == nil)
-
-        // Malformed JSON is ignored, Claude provider matches positively, and duplicate agentId for same session returns nil.
-        try "{not json".write(to: records.appendingPathComponent("broken.json"), atomically: true, encoding: .utf8)
-        let claudeAgentId = UUID().uuidString.lowercased()
-        let claudeSessionId = UUID().uuidString.lowercased()
-        let claudeRecord: [String: Any] = [
-            "id": claudeAgentId,
-            "persistence": ["provider": "claude", "sessionId": claudeSessionId]
-        ]
-        try JSONSerialization.data(withJSONObject: claudeRecord)
-            .write(to: records.appendingPathComponent(claudeAgentId + ".json"), options: .atomic)
-        let dupSessionId = UUID().uuidString.lowercased()
-        for dupAgent in [UUID().uuidString.lowercased(), UUID().uuidString.lowercased()] {
-            let dup: [String: Any] = [
-                "id": dupAgent,
-                "persistence": ["provider": "codex", "sessionId": dupSessionId]
-            ]
-            try JSONSerialization.data(withJSONObject: dup)
-                .write(to: records.appendingPathComponent(dupAgent + ".json"), options: .atomic)
-        }
-        try expectEqual(lookup.lookup(agent: .claudeCode, sessionId: claudeSessionId, refresh: true), .paseo(serverId: server, id: claudeAgentId))
-        try expect(lookup.lookup(agent: .codex, sessionId: dupSessionId) == nil)
-
-        // Custom PASEO_HOME with ~/ expansion resolves properly.
-        let customRecords = home.appendingPathComponent("custom-paseo/agents")
-        try fileManager.createDirectory(at: customRecords, withIntermediateDirectories: true)
-        try "srv_custom\n".write(to: home.appendingPathComponent("custom-paseo/server-id"), atomically: true, encoding: .utf8)
-        try JSONSerialization.data(withJSONObject: claudeRecord)
-            .write(to: customRecords.appendingPathComponent(claudeAgentId + ".json"), options: .atomic)
-        let customLookup = PaseoDestinationLookup(homeDir: home.path, paseoHome: "~/custom-paseo")
-        try expectEqual(customLookup.lookup(agent: .claudeCode, sessionId: claudeSessionId), .paseo(serverId: "srv_custom", id: claudeAgentId))
-
-        let result = try SessionNavigation.openOrReopenJumpTarget(target, exec: { executable, args, _ in
-            try expectEqual(executable, "/usr/bin/open")
-            try expectEqual(args, ["-b", "sh.paseo.desktop", "paseo://h/\(server)/agent/\(agentId)"])
-            return ""
+    static func codexUsesThreadWithoutDesktopLookup() throws {
+        let id = UUID().uuidString.lowercased()
+        let key = "codex::" + id
+        let lookup = DispatchSemaphore(value: 0)
+        let store = StateStore(findDesktopTarget: { _, _, _ in
+            lookup.signal()
+            return nil
         })
-        try expect(result.opened)
-
-        final class InstalledBox: @unchecked Sendable { var paseo = true }
-        let installedBox = InstalledBox()
-        let store = StateStore(
-            findDesktopTarget: { agent, id, refresh in
-                lookup.lookup(agent: agent, sessionId: id, refresh: refresh.isForced, batchToken: refresh.batchToken)
-            },
-            isDesktopInstalled: { app in app == .paseo ? installedBox.paseo : true }
-        )
-        store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: sessionId))
-        func expectDestination(_ expected: JumpTarget) throws {
-            let done = DispatchSemaphore(value: 0)
-            Task.detached {
-                _ = await store.resolveSessionDestination(key: key, refresh: true)
-                done.signal()
-            }
-            try expectEqual(done.wait(timeout: .now() + 3), .success)
-            try expectEqual(store.getJumpTarget(key: key), expected)
-            try expectEqual(store.getState().sessions.first?.jumpTarget, expected.kind)
+        store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id))
+        let resolved = DispatchSemaphore(value: 0)
+        Task.detached {
+            let target = await store.resolveSessionDestination(key: key, refresh: true)
+            if target == .codex(id: id) { resolved.signal() }
         }
-        try expectDestination(target)
-
-        // When Paseo is marked uninstalled, Codex falls back to .codex immediately.
-        installedBox.paseo = false
-        try expectEqual(store.getJumpTarget(key: key), .codex(id: sessionId))
-        installedBox.paseo = true
-        try expectEqual(store.getJumpTarget(key: key), target)
-
-        try writeRecord(archivedAt: "2026-12-03T00:00:00Z")
-        try expectDestination(.codex(id: sessionId))
-
-        // Claude session migrating from .claudeDesktop to .paseo, plus pinned restart recovery.
-        let pinFile = home.appendingPathComponent("pinned.json").path
-        final class ClaudePhase: @unchecked Sendable { var usePaseo = false }
-        let phase = ClaudePhase()
-        let claudeKey = "claude-code::" + claudeSessionId
-        let claudeDesktopTarget = JumpTarget.claudeDesktop(id: "local_" + claudeSessionId)
-        let migrationStore = StateStore(
-            findDesktopTarget: { agent, id, refresh in
-                if phase.usePaseo, let paseo = lookup.lookup(agent: agent, sessionId: id, refresh: refresh.isForced, batchToken: refresh.batchToken) {
-                    return paseo
-                }
-                return agent == .claudeCode && id == claudeSessionId ? claudeDesktopTarget : nil
-            },
-            pinnedFilePath: pinFile
-        )
-        migrationStore.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: claudeSessionId))
-        func resolve(_ store: StateStore, key: String, refresh: Bool = true) throws -> JumpTarget? {
-            let done = DispatchSemaphore(value: 0)
-            final class Box: @unchecked Sendable { var target: JumpTarget? }
-            let box = Box()
-            Task.detached {
-                box.target = await store.resolveSessionDestination(key: key, refresh: refresh)
-                done.signal()
-            }
-            try expectEqual(done.wait(timeout: .now() + 3), .success)
-            return box.target
-        }
-        try expectEqual(try resolve(migrationStore, key: claudeKey), claudeDesktopTarget)
-        phase.usePaseo = true
-        try expectEqual(try resolve(migrationStore, key: claudeKey), .paseo(serverId: server, id: claudeAgentId))
-
-        // Pin Claude session and restore in a fresh store -> automatically resolves Paseo on restore.
-        try expect(migrationStore.setPinned(key: claudeKey, pinned: true))
-        let restoredDone = DispatchSemaphore(value: 0)
-        let restoredStore = StateStore(
-            findDesktopTarget: { agent, id, refresh in
-                lookup.lookup(agent: agent, sessionId: id, refresh: refresh.isForced, batchToken: refresh.batchToken)
-            },
-            pinnedFilePath: pinFile,
-            onLookupCompleted: { completedKey in
-                if completedKey == claudeKey { restoredDone.signal() }
-            }
-        )
-        try expectEqual(restoredDone.wait(timeout: .now() + 3), .success)
-        try expectEqual(restoredStore.getJumpTarget(key: claudeKey), .paseo(serverId: server, id: claudeAgentId))
-    }
-
-    static func paseoIndexCoalescesConcurrentScans() throws {
-        let fileManager = FileManager.default
-        let home = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let records = home.appendingPathComponent(".paseo/agents/proj")
-        try fileManager.createDirectory(at: records, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: home) }
-        try "srv_shared\n".write(to: home.appendingPathComponent(".paseo/server-id"), atomically: true, encoding: .utf8)
-
-        let pairs: [(String, String)] = (0..<4).map { _ in (UUID().uuidString.lowercased(), UUID().uuidString.lowercased()) }
-        for (agentId, sessionId) in pairs {
-            let payload: [String: Any] = [
-                "id": agentId,
-                "persistence": ["provider": "codex", "sessionId": sessionId]
-            ]
-            try JSONSerialization.data(withJSONObject: payload)
-                .write(to: records.appendingPathComponent(agentId + ".json"), options: .atomic)
-        }
-
-        final class Gate: @unchecked Sendable {
-            let lock = NSLock()
-            var scans = 0
-            var blockNextCount = 1
-            let entered = DispatchSemaphore(value: 0)
-            let release = DispatchSemaphore(value: 0)
-            let waiterJoined = DispatchSemaphore(value: 0)
-            func recordScan() {
-                lock.lock()
-                scans += 1
-                let shouldBlock = blockNextCount > 0
-                if shouldBlock { blockNextCount -= 1 }
-                lock.unlock()
-                if shouldBlock {
-                    entered.signal()
-                    _ = release.wait(timeout: .now() + 3)
-                }
-            }
-        }
-        let gate = Gate()
-        let lookup = PaseoDestinationLookup(
-            homeDir: home.path,
-            cacheTTL: 30,
-            onScan: { gate.recordScan() },
-            onWait: { gate.waiterJoined.signal() }
-        )
-
-        // 1) 4 concurrent cached lookups coalesce into 1 scan (deterministic via onWait).
-        final class ResultsBox: @unchecked Sendable {
-            let lock = NSLock()
-            var found: [String: JumpTarget?] = [:]
-        }
-        let box = ResultsBox()
-        let group = DispatchGroup()
-        for (_, sessionId) in pairs {
-            group.enter()
-            DispatchQueue.global().async {
-                let target = lookup.lookup(agent: .codex, sessionId: sessionId, refresh: false)
-                box.lock.lock()
-                box.found[sessionId] = target
-                box.lock.unlock()
-                group.leave()
-            }
-        }
-        try expectEqual(gate.entered.wait(timeout: .now() + 3), .success)
-        for _ in 0..<3 {
-            try expectEqual(gate.waiterJoined.wait(timeout: .now() + 3), .success)
-        }
-        gate.release.signal()
-        try expectEqual(group.wait(timeout: .now() + 3), .success)
-
-        try expectEqual(gate.scans, 1)
-        for (agentId, sessionId) in pairs {
-            try expectEqual(box.found[sessionId] ?? nil, .paseo(serverId: "srv_shared", id: agentId))
-        }
-
-        // 2) Cached hit does not rescan.
-        _ = lookup.lookup(agent: .codex, sessionId: pairs[0].1, refresh: false)
-        try expectEqual(gate.scans, 1)
-
-        // 3) Multiple forced callers B & C joining an in-flight non-forced scan A share ONE subsequent forced scan.
-        let shortGate = Gate()
-        shortGate.blockNextCount = 2 // block normal scan A, then block forced scan B
-        let shortLookup = PaseoDestinationLookup(
-            homeDir: home.path,
-            cacheTTL: 0,
-            onScan: { shortGate.recordScan() },
-            onWait: { shortGate.waiterJoined.signal() }
-        )
-        let overlapGroup = DispatchGroup()
-        overlapGroup.enter()
-        DispatchQueue.global().async {
-            _ = shortLookup.lookup(agent: .codex, sessionId: pairs[0].1, refresh: false)
-            overlapGroup.leave()
-        }
-        try expectEqual(shortGate.entered.wait(timeout: .now() + 3), .success)
-
-        // Launch two forced callers B & C while normal scan A is blocked.
-        for idx in [1, 2] {
-            overlapGroup.enter()
-            DispatchQueue.global().async {
-                _ = shortLookup.lookup(agent: .codex, sessionId: pairs[idx].1, refresh: true)
-                overlapGroup.leave()
-            }
-        }
-        try expectEqual(shortGate.waiterJoined.wait(timeout: .now() + 3), .success)
-        try expectEqual(shortGate.waiterJoined.wait(timeout: .now() + 3), .success)
-
-        // Release A -> one of B/C starts forced scan, the other waits and shares it.
-        shortGate.release.signal()
-        try expectEqual(shortGate.entered.wait(timeout: .now() + 3), .success)
-        shortGate.release.signal()
-        try expectEqual(overlapGroup.wait(timeout: .now() + 3), .success)
-        try expectEqual(shortGate.scans, 2)
-
-        // 4) Batch refresh: delayed tasks with the same batchToken reuse the completed batch scan.
-        gate.lock.lock()
-        gate.blockNextCount = 0
-        gate.lock.unlock()
-        _ = lookup.lookup(agent: .codex, sessionId: pairs[0].1, refresh: true, batchToken: 1)
-        try expectEqual(gate.scans, 2)
-        // Late-starting sessions in the same batch (even sequentially after scan #2 finished) do NOT rescan.
-        for idx in 1..<pairs.count {
-            let found = lookup.lookup(agent: .codex, sessionId: pairs[idx].1, refresh: true, batchToken: 1)
-            try expectEqual(found, .paseo(serverId: "srv_shared", id: pairs[idx].0))
-        }
-        try expectEqual(gate.scans, 2)
-        // Next batch token triggers exactly one fresh scan.
-        _ = lookup.lookup(agent: .codex, sessionId: pairs[0].1, refresh: true, batchToken: 2)
-        try expectEqual(gate.scans, 3)
+        try expectEqual(resolved.wait(timeout: .now() + 3), .success)
+        try expectEqual(lookup.wait(timeout: .now()), .timedOut)
     }
 
     static func forcedRefreshOverridesInFlightLookupAndPublishes() throws {
         let sessionId = UUID().uuidString.lowercased()
-        let key = "codex::" + sessionId
-        let paseoTarget = JumpTarget.paseo(serverId: "srv", id: UUID().uuidString.lowercased())
+        let key = "claude-code::" + sessionId
+        let firstTarget = JumpTarget.claudeDesktop(id: "local_" + sessionId)
+        let updatedTarget = JumpTarget.claudeDesktop(id: "local_" + UUID().uuidString.lowercased())
 
         final class Control: @unchecked Sendable {
             let lock = NSLock()
-            var codexInstalled = false
+            var claudeInstalled = false
             var normalReturns: JumpTarget? = nil
             var forcedReturns: JumpTarget? = nil
             var blockForcedOnce = false
@@ -358,10 +104,10 @@ enum NavigationAndLookupTests {
         let ctrl = Control()
 
         let rexSession = UUID().uuidString.lowercased()
-        let rexKey = "codex::" + rexSession
+        let rexKey = "claude-code::" + rexSession
         let store = StateStore(
             findDesktopTarget: { _, _, refresh in
-                if !refresh.isForced {
+                if !refresh {
                     ctrl.lock.lock()
                     let res = ctrl.normalReturns
                     ctrl.lock.unlock()
@@ -384,7 +130,7 @@ enum NavigationAndLookupTests {
             isDesktopInstalled: { app in
                 ctrl.lock.lock()
                 defer { ctrl.lock.unlock() }
-                if app == .codex { return ctrl.codexInstalled }
+                if app == .claudeCode { return ctrl.claudeInstalled }
                 return true
             },
             onLookupJoined: { joinedKey in
@@ -417,14 +163,15 @@ enum NavigationAndLookupTests {
             try expectEqual(actual, expected)
         }
 
-        // 1) Codex initially uninstalled -> published jumpTarget is nil while normal lookup A is blocked.
-        store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: sessionId))
+        // 1) Claude initially uninstalled -> published jumpTarget is nil while normal lookup A is blocked.
+        store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: sessionId))
         try expectEqual(ctrl.normalEntered.wait(timeout: .now() + 3), .success)
         try expect(store.getState().sessions.first?.jumpTarget == nil)
 
         // 2) Install state flips to installed and forced refresh B deterministically joins in-flight A.
         ctrl.lock.lock()
-        ctrl.codexInstalled = true
+        ctrl.claudeInstalled = true
+        ctrl.forcedReturns = firstTarget
         ctrl.lock.unlock()
 
         let forcedDone = DispatchSemaphore(value: 0)
@@ -438,12 +185,12 @@ enum NavigationAndLookupTests {
         ctrl.releaseNormal.signal()
 
         try expectEqual(forcedDone.wait(timeout: .now() + 3), .success)
-        try expectEqual(resultBox.value, .codex(id: sessionId))
+        try expectEqual(resultBox.value, firstTarget)
         try expectEqual(ctrl.forcedCalls, 1)
-        try drainPublished(key: key, expecting: .codex)
+        try drainPublished(key: key, expecting: .claudeDesktop)
 
         // 3) destinationGeneration bump while a forced lookup is in flight causes retry to pick up updated target.
-        // The first forced lookup captures nil BEFORE blocking; only a retry after the generation bump can see paseoTarget.
+        // The first forced lookup captures nil BEFORE blocking; only a retry after the generation bump can see updatedTarget.
         ctrl.lock.lock()
         let forcedBeforeGen = ctrl.forcedCalls
         ctrl.blockForcedOnce = true
@@ -456,28 +203,28 @@ enum NavigationAndLookupTests {
         }
         try expectEqual(ctrl.forcedEntered.wait(timeout: .now() + 3), .success)
         ctrl.lock.lock()
-        ctrl.forcedReturns = paseoTarget
+        ctrl.forcedReturns = updatedTarget
         ctrl.lock.unlock()
         store.refreshAllDestinations()
         ctrl.releaseForced.signal()
         try expectEqual(genDone.wait(timeout: .now() + 3), .success)
-        try expectEqual(resultBox.value, paseoTarget)
+        try expectEqual(resultBox.value, updatedTarget)
         ctrl.lock.lock()
         let forcedAfterGen = ctrl.forcedCalls
         ctrl.lock.unlock()
         try expect(forcedAfterGen >= forcedBeforeGen + 2)
-        try drainPublished(key: key, expecting: .paseo)
+        try drainPublished(key: key, expecting: .claudeDesktop)
 
-        // 4) Terminal jump arriving mid-lookup wins even when the delayed normal lookup actually returns Paseo.
+        // 4) Terminal jump arriving mid-lookup wins even when the delayed normal lookup returns a desktop target.
         ctrl.lock.lock()
-        ctrl.normalReturns = paseoTarget
+        ctrl.normalReturns = .claudeDesktop(id: "local_" + rexSession)
         ctrl.lock.unlock()
 
-        store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: rexSession))
+        store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: rexSession))
         try expectEqual(ctrl.normalEntered.wait(timeout: .now() + 3), .success)
         let blockId = "block:" + UUID().uuidString.lowercased()
         store.ingest(RawIncomingEvent(
-            agent: .codex,
+            agent: .claudeCode,
             type: .toolUse,
             sessionId: rexSession,
             terminal: TerminalPayload(kind: "rex", id: blockId),
@@ -910,7 +657,7 @@ enum NavigationAndLookupTests {
         )
         watcher.start()
 
-        // Start a slow probe that returns true for all targets; while it is in flight, mark both codex & paseo missing.
+        // Start a slow probe that returns true for all targets; while it is in flight, mark both Codex and Antigravity missing.
         ctrl.lock.lock()
         ctrl.blockProbe = true
         ctrl.lock.unlock()
@@ -923,7 +670,7 @@ enum NavigationAndLookupTests {
         try expectEqual(ctrl.entered.wait(timeout: .now() + 3), .success)
 
         let marksGroup = DispatchGroup()
-        for target in [SwitchTarget.codex, SwitchTarget.paseo] {
+        for target in [SwitchTarget.codex, SwitchTarget.antigravity] {
             marksGroup.enter()
             DispatchQueue.global().async {
                 watcher.markNotInstalled(target)
@@ -937,7 +684,7 @@ enum NavigationAndLookupTests {
 
         let finalState = watcher.getState()
         try expect(!finalState.isInstalled(.codex))
-        try expect(!finalState.isInstalled(.paseo))
+        try expect(!finalState.isInstalled(.antigravity))
         try expect(finalState.isInstalled(.claudeCode))
         try expectEqual(ctrl.observed.last, finalState)
 
@@ -959,7 +706,7 @@ enum NavigationAndLookupTests {
                 let w = reBox.watcher
                 reBox.lock.unlock()
                 if shouldTrigger {
-                    w?.markNotInstalled(.paseo)
+                    w?.markNotInstalled(.antigravity)
                 }
             }
         )
@@ -967,7 +714,7 @@ enum NavigationAndLookupTests {
         reWatcher.start()
         reWatcher.markNotInstalled(.codex)
         try expect(!reWatcher.getState().isInstalled(.codex))
-        try expect(!reWatcher.getState().isInstalled(.paseo))
+        try expect(!reWatcher.getState().isInstalled(.antigravity))
         try expectEqual(reBox.observed.last, reWatcher.getState())
 
         // Stale probe cannot overwrite a newer probe or commit after stop -> start.

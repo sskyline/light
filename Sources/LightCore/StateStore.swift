@@ -6,19 +6,7 @@ public final class StateStore: @unchecked Sendable {
         case readWrite
     }
 
-    public enum DesktopLookupRefresh: Equatable, Sendable {
-        case cached
-        case forced
-        case batch(UInt64)
-
-        public var isForced: Bool { self != .cached }
-        public var batchToken: UInt64? {
-            if case .batch(let token) = self { return token }
-            return nil
-        }
-    }
-
-    public typealias DesktopTargetFinder = @Sendable (_ agent: AgentId, _ id: String, _ refresh: DesktopLookupRefresh) -> JumpTarget?
+    public typealias DesktopTargetFinder = @Sendable (_ agent: AgentId, _ id: String, _ refresh: Bool) -> JumpTarget?
     public typealias DesktopInstalledChecker = @Sendable (_ app: SwitchTarget) -> Bool
 
     public static let doneLingerSeconds: TimeInterval = 8
@@ -197,10 +185,6 @@ public final class StateStore: @unchecked Sendable {
     }
 
     public func resolveSessionDestination(key: String, refresh: Bool = false) async -> JumpTarget? {
-        await resolveSessionDestination(key: key, refresh: refresh, isBatch: false)
-    }
-
-    private func resolveSessionDestination(key: String, refresh: Bool, isBatch: Bool) async -> JumpTarget? {
         guard let finder = findDesktopTarget else {
             return getJumpTarget(key: key)
         }
@@ -215,8 +199,8 @@ public final class StateStore: @unchecked Sendable {
                 guard var stored = sessions[key],
                       let titleSession = getTitleSessionLocked(key: key),
                       titleSession.agent != .antigravity,
-                      allowsDesktopLookup(stored.jump) else {
-                    if refresh, sessions[key]?.state.agent == .antigravity {
+                      stored.jump == nil else {
+                    if refresh, let stored = sessions[key], stored.jump?.kind == .codex || stored.state.agent == .antigravity {
                         publishStateLocked(immediate: true)
                     }
                     return .done(effectiveJumpTargetLocked(sessions[key]))
@@ -231,14 +215,13 @@ public final class StateStore: @unchecked Sendable {
                 }
                 let requestID = UUID()
                 let generation = destinationGeneration
-                let mode: DesktopLookupRefresh = refresh ? (isBatch ? .batch(generation) : .forced) : .cached
                 let done = Task<Void, Never>.detached { [weak self, lookupQueue] in
                     let found: JumpTarget? = await withCheckedContinuation { continuation in
                         lookupQueue.async {
-                            continuation.resume(returning: finder(titleSession.agent, titleSession.id, mode))
+                            continuation.resume(returning: finder(titleSession.agent, titleSession.id, refresh))
                         }
                     }
-                    self?.completeDesktopLookup(key: key, requestID: requestID, found: found, forced: refresh)
+                    self?.completeDesktopLookup(key: key, requestID: requestID, found: found)
                 }
                 let request = DesktopLookupRequest(id: requestID, forced: refresh, generation: generation, done: done)
                 lookup.request = request
@@ -269,11 +252,11 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
-    private func completeDesktopLookup(key: String, requestID: UUID, found: JumpTarget?, forced: Bool) {
+    private func completeDesktopLookup(key: String, requestID: UUID, found: JumpTarget?) {
         queue.sync {
             defer { onLookupCompleted?(key) }
             guard var stored = sessions[key] else { return }
-            guard allowsDesktopLookup(stored.jump), stored.desktop?.request?.id == requestID else { return }
+            guard stored.jump == nil, stored.desktop?.request?.id == requestID else { return }
             let previous = effectiveJumpTargetLocked(stored)
             stored.desktop = DesktopLookupState(
                 target: found,
@@ -282,7 +265,7 @@ public final class StateStore: @unchecked Sendable {
             )
             sessions[key] = stored
             let current = effectiveJumpTargetLocked(stored)
-            if previous != current || (forced && stored.jump?.kind == .codex) {
+            if previous != current {
                 publishStateLocked(immediate: true)
             }
         }
@@ -659,7 +642,7 @@ public final class StateStore: @unchecked Sendable {
             mainStatus: mainStatus,
             mainTurnEnd: mainTurnEnd,
             subagents: subagents,
-            desktop: allowsDesktopLookup(jump) ? prev?.desktop : nil,
+            desktop: jump == nil ? prev?.desktop : nil,
             jump: jump,
             cwd: validCwd,
             resumeId: resumeId,
@@ -693,7 +676,7 @@ public final class StateStore: @unchecked Sendable {
         )
         publishStateLocked(immediate: immediate)
         let lookup = sessions[key]?.desktop
-        let needsLookup = findDesktopTarget != nil && allowsDesktopLookup(jump) && titleSessionId != nil
+        let needsLookup = findDesktopTarget != nil && jump == nil && titleSessionId != nil
             && evt.agent != .antigravity && lookup?.request == nil
             && (lookup?.nextCheck ?? .distantPast) <= Date()
         return (evt, needsLookup ? key : nil)
@@ -882,7 +865,7 @@ public final class StateStore: @unchecked Sendable {
         scheduleGcLocked(for: parentKey)
         publishStateLocked(immediate: immediate || parentCreated)
 
-        let needsLookup = parentCreated && findDesktopTarget != nil && allowsDesktopLookup(stored.jump) && parentTitleUUID != nil && evt.agent != .antigravity
+        let needsLookup = parentCreated && findDesktopTarget != nil && stored.jump == nil && parentTitleUUID != nil && evt.agent != .antigravity
         return (evt, needsLookup ? parentKey : nil)
     }
 
@@ -1033,7 +1016,7 @@ public final class StateStore: @unchecked Sendable {
         }
         publishStateLocked(immediate: true)
 
-        let needsLookup = parentCreated && findDesktopTarget != nil && allowsDesktopLookup(parent.jump) && parentNorm.titleUUID != nil && agent != .antigravity
+        let needsLookup = parentCreated && findDesktopTarget != nil && parent.jump == nil && parentNorm.titleUUID != nil && agent != .antigravity
         return needsLookup ? parentKey : nil
     }
 
@@ -1241,7 +1224,7 @@ public final class StateStore: @unchecked Sendable {
         }
         for key in keys {
             Task.detached { [weak self] in
-                _ = await self?.resolveSessionDestination(key: key, refresh: true, isBatch: true)
+                _ = await self?.resolveSessionDestination(key: key, refresh: true)
             }
         }
     }
@@ -1422,17 +1405,8 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
-    private func allowsDesktopLookup(_ jump: JumpTarget?) -> Bool {
-        jump == nil || jump?.kind == .codex
-    }
-
     private func effectiveJumpTargetLocked(_ stored: StoredSession?) -> JumpTarget? {
         guard let stored else { return nil }
-        if allowsDesktopLookup(stored.jump),
-           let paseo = stored.desktop?.target, paseo.kind == .paseo,
-           isDesktopInstalled?(.paseo) != false {
-            return paseo
-        }
         let fallback: JumpTarget? = stored.state.agent == .antigravity ? .antigravityApp : nil
         let target = stored.jump ?? stored.desktop?.target ?? fallback
         if let app = target?.kind.desktopApp, isDesktopInstalled?(app) == false { return nil }
@@ -1730,14 +1704,14 @@ public final class StateStore: @unchecked Sendable {
                 live.cwd = live.cwd ?? restored.cwd
                 live.resumeId = live.resumeId ?? restored.resumeId
                 live.jump = live.jump ?? restored.jump
-                if !allowsDesktopLookup(live.jump) { live.desktop = nil }
+                if live.jump != nil { live.desktop = nil }
                 sessions[key] = live
                 gcTimers.removeValue(forKey: key)?.cancel()
                 continue
             }
             sessionOrder.append(key)
             sessions[key] = restored
-            if findDesktopTarget != nil && allowsDesktopLookup(restored.jump) && restored.state.agent != .antigravity && getTitleSessionLocked(key: key) != nil {
+            if findDesktopTarget != nil && restored.jump == nil && restored.state.agent != .antigravity && getTitleSessionLocked(key: key) != nil {
                 Task.detached { [weak self] in
                     _ = await self?.resolveSessionDestination(key: key)
                 }

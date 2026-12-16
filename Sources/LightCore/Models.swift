@@ -103,7 +103,6 @@ public enum EventType: String, Codable, Hashable, Sendable {
 
 public enum JumpTargetKind: String, Codable, Hashable, Sendable {
     case codex
-    case paseo
     case claudeDesktop = "claude-desktop"
     case antigravityApp = "antigravity-app"
     case iterm
@@ -113,7 +112,6 @@ public enum JumpTargetKind: String, Codable, Hashable, Sendable {
     public var desktopApp: SwitchTarget? {
         switch self {
         case .codex: return .codex
-        case .paseo: return .paseo
         case .claudeDesktop: return .claudeCode
         case .antigravityApp: return .antigravity
         case .iterm, .ghostty, .rex: return nil
@@ -123,7 +121,6 @@ public enum JumpTargetKind: String, Codable, Hashable, Sendable {
     public func label(idle: Bool) -> String {
         switch self {
         case .codex: return "在 Codex 中打开对话"
-        case .paseo: return "在 Paseo 中打开对话"
         case .claudeDesktop: return "在 Claude 桌面版中打开对话"
         case .antigravityApp: return "打开 Antigravity"
         case .iterm: return idle ? "定位或恢复 iTerm2 分屏" : "定位 iTerm2 分屏"
@@ -135,7 +132,6 @@ public enum JumpTargetKind: String, Codable, Hashable, Sendable {
 
 public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
     case codex(id: String)
-    case paseo(serverId: String, id: String)
     case claudeDesktop(id: String)
     case antigravityApp
     case iterm(id: String)
@@ -145,7 +141,6 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
     public var kind: JumpTargetKind {
         switch self {
         case .codex: return .codex
-        case .paseo: return .paseo
         case .claudeDesktop: return .claudeDesktop
         case .antigravityApp: return .antigravityApp
         case .iterm: return .iterm
@@ -157,13 +152,13 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
     public var id: String {
         switch self {
         case .antigravityApp: return SwitchTarget.antigravity.bundleID
-        case .codex(let id), .paseo(_, let id), .claudeDesktop(let id), .iterm(let id), .ghostty(let id), .rex(_, let id):
+        case .codex(let id), .claudeDesktop(let id), .iterm(let id), .ghostty(let id), .rex(_, let id):
             return id
         }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, id, session, serverId
+        case kind, id, session
     }
 
     public init(from decoder: Decoder) throws {
@@ -172,7 +167,6 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
         let id = try container.decode(String.self, forKey: .id)
         switch kind {
         case .codex: self = .codex(id: id)
-        case .paseo: self = .paseo(serverId: try container.decode(String.self, forKey: .serverId), id: id)
         case .claudeDesktop: self = .claudeDesktop(id: id)
         case .antigravityApp: self = .antigravityApp
         case .iterm: self = .iterm(id: id)
@@ -189,9 +183,6 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
         try container.encode(id, forKey: .id)
         if case .rex(let session, _) = self {
             try container.encodeIfPresent(session, forKey: .session)
-        }
-        if case .paseo(let serverId, _) = self {
-            try container.encode(serverId, forKey: .serverId)
         }
     }
 }
@@ -529,14 +520,12 @@ public struct ConnectionReport: Equatable, Sendable {
 public enum SwitchTarget: String, CaseIterable, Hashable, Sendable {
     case antigravity = "antigravity"
     case codex = "codex"
-    case paseo
     case claudeCode = "claude-code"
 
     public var bundleID: String {
         switch self {
         case .antigravity: return "com.google.antigravity"
         case .codex: return "com.openai.codex"
-        case .paseo: return "sh.paseo.desktop"
         case .claudeCode: return "com.anthropic.claudefordesktop"
         }
     }
@@ -548,7 +537,6 @@ public struct PresenceState: Equatable, Sendable {
     public init(installed: [SwitchTarget: Bool] = [
         .antigravity: true,
         .codex: true,
-        .paseo: true,
         .claudeCode: true
     ]) {
         self.installed = installed
