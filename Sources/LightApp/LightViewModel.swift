@@ -8,7 +8,7 @@ final class LightViewModel: ObservableObject {
     @Published private(set) var sessionGroups: [SessionGroup] = []
     private(set) var sessions: [SessionState] = []
     @Published var presence: PresenceState = PresenceState()
-    @Published var serviceStatus: ServiceStatus = ServiceStatus(running: false, status: "正在启动", address: "127.0.0.1:51789")
+    @Published private(set) var serviceStatus: ServiceStatus
     @Published private(set) var pinWarning: String?
     @Published var isPanelOpen: Bool = false
     @Published var showingDiagnostics: Bool = false
@@ -16,70 +16,38 @@ final class LightViewModel: ObservableObject {
     @Published var isHoveringCapsule: Bool = false
     @Published var isDraggingCapsule: Bool = false
     @Published var now: Date = Date()
-    @Published var diagnosticsReport: ConnectionReport?
-    @Published var diagnosticsError: String = ""
-    @Published var isInstallingHooks: Bool = false
     @Published var showIdleSessions: Bool = true
     @Published var openingSessionKey: String?
     @Published var jumpErrorByKey: [String: OpenSessionResponse] = [:]
 
-    private(set) var store = StateStore()
-    private lazy var presenceWatcher = PresenceWatcher { [weak self] presence in
-        Task { @MainActor [weak self] in
-            self?.presence = presence
-            self?.store.refreshAllDestinations()
-        }
-    }
-    private lazy var codexReviews = CodexReviewWatcher(dbPath: codexDatabase) { [store] review in
-        store.recordCodexDenial(thread: review.thread, turn: review.turn, reason: review.reason)
-    }
-    private var codexDatabase: String { (configPaths.codexDir as NSString).appendingPathComponent("state_5.sqlite") }
-    private var configPaths: AgentConfigPaths {
-        AgentConfigPaths.resolve(homeDir: testHome, env: testHome == nil ? environment : [:])
-    }
-    private(set) var environment = ProcessInfo.processInfo.environment
-    private var httpServer: LocalHTTPServer?
-    private var writerLockFD: Int32 = -1
+    let runtime: AppRuntime
+    let diagnostics: DiagnosticsModel
+    var store: StateStore { runtime.store }
+    var environment: [String: String] { runtime.configuration.environment }
     private var tickTimer: Timer?
-
-    private var codexTrustQuery: Task<Void, Never>?
-    private var lastReceived: [AgentId: String] = [:]
-    private var lastFailure: JumpFailureRecord?
-    private var lastInstall: InstallOutcome?
     private var openInFlight: Set<String> = []
-    let dataDir: String
-    private(set) var port = LocalHTTPServer.defaultPort
-    let smokeTest: Bool
-    let testHome: String?
 
     var onPanelOpenChanged: ((Bool) -> Void)?
     var onPanelContentChanged: (() -> Void)?
 
-    init(smokeTest: Bool = false) {
-        self.smokeTest = smokeTest
-        let env = ProcessInfo.processInfo.environment
-        self.dataDir = env["LIGHT_DATA_DIR"] ?? DataMigration.defaultDataDir()
-        self.testHome = smokeTest ? env["LIGHT_TEST_HOME"] : nil
-    }
-
-    func configureEnvironment(_ env: [String: String]) {
-        environment = env
-        let requestedPort = UInt16(env["LIGHT_PORT"] ?? "")
-        port = requestedPort == 0 && !smokeTest ? LocalHTTPServer.defaultPort : requestedPort ?? LocalHTTPServer.defaultPort
-        let database = codexDatabase
-        let presence = presenceWatcher
-        let claudeLookup = ClaudeDesktopLookup()
-        store = StateStore(
-            findDesktopTarget: { agent, id, refresh in
-                guard presence.getState().isInstalled(agent: agent) else { return nil }
-                let target = DesktopDestinationLookup.lookup(agent: agent, id: id, refresh: refresh, codexDatabase: database, claudeLookup: claudeLookup)
-                return presence.getState().isInstalled(agent: agent) ? target : nil
-            },
-            isDesktopInstalled: { presence.getState().isInstalled($0) }
-        )
-        store.startMetadata(paths: configPaths)
-        store.onStateChanged = { [weak self] snapshot in
-            MainActor.assumeIsolated { self?.receive(snapshot) }
+    init(runtime: AppRuntime) {
+        self.runtime = runtime
+        self.diagnostics = DiagnosticsModel(runtime: runtime)
+        serviceStatus = runtime.status
+        runtime.onSnapshot = { [weak self] in self?.receive($0) }
+        runtime.onPresence = { [weak self] in self?.presence = $0 }
+        runtime.onReceived = { [weak diagnostics] in diagnostics?.received($0, at: $1) }
+        runtime.onStatus = { [weak self] status in
+            guard let self else { return }
+            self.serviceStatus = status
+            if self.showingDiagnostics && self.isPanelOpen { self.diagnostics.refresh() }
+            if self.runtime.configuration.isSmokeTest {
+                if let port = self.runtime.listeningPort {
+                    FileHandle.standardOutput.write(Data("LIGHT_TEST_PORT=\(port)\n".utf8))
+                } else if status.readOnly {
+                    FileHandle.standardOutput.write(Data("LIGHT_TEST_READ_ONLY=1\n".utf8))
+                }
+            }
         }
     }
 
@@ -120,104 +88,13 @@ final class LightViewModel: ObservableObject {
 
     // MARK: - Lifecycle
 
-    func startServices() {
-        let pinnedPath = (dataDir as NSString).appendingPathComponent("pinned-sessions.json")
-        let requestedPort = self.port
-
-        guard httpServer == nil else { return }
-        presenceWatcher.start()
-        presence = presenceWatcher.getState()
-        do {
-            writerLockFD = try DirectoryLock.acquire(directory: dataDir)
-        } catch DirectoryLock.LockError.alreadyLocked {
-            enterReadOnly(reason: "已有 Light 正在使用此数据目录", pinnedPath: pinnedPath)
-            return
-        } catch {
-            enterReadOnly(reason: "无法打开会话数据目录", pinnedPath: pinnedPath)
-            return
-        }
-
-        let reviews = codexReviews
-        let server = LocalHTTPServer(
-            store: store,
-            port: requestedPort,
-            prepareForRequests: { [store] in
-                // Runs on the listener's queue after binding and before delivering events.
-                store.configurePersistence(pinnedFilePath: pinnedPath, mode: .readWrite)
-            },
-            onCodexHook: { thread, turn, type in
-                reviews.track(thread: thread, turn: turn, event: type)
-            },
-            onReceived: { [weak self] agent in
-                let formatted = ISO8601Date.formatZhDateTime()
-                Task { @MainActor [weak self] in
-                    self?.lastReceived[agent] = formatted
-                    if let index = self?.diagnosticsReport?.adapters.firstIndex(where: { $0.agent == agent }) {
-                        self?.diagnosticsReport?.adapters[index].received = formatted
-                    }
-                }
-            },
-            onState: { [weak self] state in
-                Task { @MainActor [weak self] in
-                    self?.handleListenerState(state, pinnedPath: pinnedPath)
-                }
-            }
-        )
-        self.httpServer = server
-        server.start()
-    }
+    func startServices() { runtime.start() }
 
     func stopServices() {
-        codexTrustQuery?.cancel()
+        diagnostics.dismiss()
         tickTimer?.invalidate()
         tickTimer = nil
-        codexReviews.stop()
-        presenceWatcher.stop()
-        httpServer?.stop()
-        httpServer = nil
-        store.stopMetadata()
-        store.suspendPersistence()
-        if writerLockFD >= 0 {
-            DirectoryLock.release(writerLockFD)
-            writerLockFD = -1
-        }
-    }
-
-    private func handleListenerState(_ state: LocalHTTPServer.ListenerState, pinnedPath: String) {
-        guard let server = httpServer else { return }
-        switch state {
-        case .listening(let actualPort):
-            guard server.isListening else { return }
-            serviceStatus = ServiceStatus(running: true, status: "监听中", address: "127.0.0.1:\(actualPort)", readOnly: false)
-            receive(store.getState())
-            if smokeTest {
-                FileHandle.standardOutput.write(Data("LIGHT_TEST_PORT=\(actualPort)\n".utf8))
-            }
-            if isPanelOpen && showingDiagnostics { refreshDiagnostics() }
-        case .failed(let reason, _):
-            enterReadOnly(reason: reason, pinnedPath: pinnedPath)
-        }
-    }
-
-    private func enterReadOnly(reason: String, pinnedPath: String) {
-        httpServer?.stop()
-        httpServer = nil
-        store.configurePersistence(pinnedFilePath: pinnedPath, mode: .readOnly)
-        if writerLockFD >= 0 {
-            DirectoryLock.release(writerLockFD)
-            writerLockFD = -1
-        }
-        receive(store.getState())
-        serviceStatus = ServiceStatus(
-            running: false,
-            status: "\(reason)，固定列表只读",
-            address: "127.0.0.1:\(port)",
-            readOnly: true
-        )
-        if smokeTest {
-            FileHandle.standardOutput.write(Data("LIGHT_TEST_READ_ONLY=1\n".utf8))
-        }
-        if isPanelOpen && showingDiagnostics { refreshDiagnostics() }
+        runtime.stop()
     }
 
     // MARK: - Panel & Interaction
@@ -243,7 +120,7 @@ final class LightViewModel: ObservableObject {
         let wasOpen = isPanelOpen
         isPanelOpen = true
         if !wasOpen {
-            presenceWatcher.probeNow()
+            runtime.refreshPresence()
             onPanelOpenChanged?(true)
         } else {
             onPanelContentChanged?()
@@ -256,7 +133,7 @@ final class LightViewModel: ObservableObject {
     func openDiagnostics() {
         showingDiagnostics = true
         store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
-        refreshDiagnostics()
+        diagnostics.refresh()
         let wasOpen = isPanelOpen
         isPanelOpen = true
         if !wasOpen {
@@ -267,7 +144,7 @@ final class LightViewModel: ObservableObject {
     }
 
     func backFromDiagnostics() {
-        codexTrustQuery?.cancel()
+        diagnostics.dismiss()
         showingDiagnostics = false
         onPanelContentChanged?()
         store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
@@ -276,7 +153,7 @@ final class LightViewModel: ObservableObject {
     func closePanel() {
         guard isPanelOpen else { return }
         isPanelOpen = false
-        codexTrustQuery?.cancel()
+        diagnostics.dismiss()
         store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
         onPanelOpenChanged?(false)
         syncTickTimer()
@@ -327,9 +204,9 @@ final class LightViewModel: ObservableObject {
         jumpErrorByKey.removeValue(forKey: key)
 
         let storeRef = self.store
-        let presenceRef = self.presenceWatcher
+        let presenceRef = runtime.presence
         let childEnvironment = environment
-        let claudeConfigDir = configPaths.claudeDir
+        let claudeConfigDir = runtime.configuration.paths.claudeDir
 
         Task.detached { [weak self] in
             let target = await storeRef.resolveSessionDestination(key: key, refresh: true)
@@ -378,135 +255,15 @@ final class LightViewModel: ObservableObject {
                 } else {
                     let msg = resultResponse.message ?? "打开失败，请检查应用、分屏或系统自动化权限。"
                     self.jumpErrorByKey[key] = resultResponse
-                    self.lastFailure = JumpFailureRecord(
+                    self.diagnostics.recordFailure(JumpFailureRecord(
                         at: ISO8601Date.formatZhDateTime(),
                         target: failedTargetName,
                         reason: msg
-                    )
+                    ))
                     self.onPanelContentChanged?()
                 }
             }
         }
-    }
-
-    // MARK: - Diagnostics & Hooks
-
-    func refreshDiagnostics() {
-        diagnosticsError = ""
-        codexTrustQuery?.cancel()
-        let fallback = FileManager.default.currentDirectoryPath
-        func workspace(for agent: AgentId) -> String? {
-            let ordered = sessions.filter { $0.agent == agent }.sorted {
-                (ISO8601Date.parse($0.lastEventAt) ?? .distantPast) > (ISO8601Date.parse($1.lastEventAt) ?? .distantPast)
-            }
-            for session in ordered {
-                if let cwd = store.getResumeContext(key: session.key)?.cwd { return cwd }
-            }
-            return fallback == "/" ? nil : fallback
-        }
-        var adapters = HookInstaller.readHookConnections(homeDir: testHome, env: testHome == nil ? environment : [:],
-                                                         claudeWorkspace: workspace(for: .claudeCode)).map { adapter -> AdapterConnection in
-            var copy = adapter
-            if let agent = adapter.agent {
-                copy.received = lastReceived[agent]
-            }
-            return copy
-        }
-        if let traeTime = lastReceived[.trae] {
-            adapters.append(AdapterConnection(
-                agent: .trae,
-                name: "Trae",
-                configured: true,
-                status: "外部事件源",
-                configPath: nil,
-                received: traeTime
-            ))
-        }
-        if showingDiagnostics && !smokeTest, let index = adapters.firstIndex(where: { $0.agent == .codex }),
-           FileManager.default.fileExists(atPath: configPaths.codexFile) {
-            adapters[index].assessment = HookAssessment("正在查询 Hook 信任状态…")
-            let env = environment
-            let cwd = workspace(for: .codex) ?? configPaths.homeDir
-            codexTrustQuery = Task.detached(priority: .utility) { [weak self] in
-                guard !Task.isCancelled else { return }
-                let assessment = HookDiagnostics.codexTrust(environment: env, workspace: cwd)
-                await MainActor.run { [weak self] in
-                    guard !Task.isCancelled, let self, self.showingDiagnostics,
-                          let index = self.diagnosticsReport?.adapters.firstIndex(where: { $0.agent == .codex }) else { return }
-                    self.diagnosticsReport?.adapters[index].assessment = assessment
-                    self.onPanelContentChanged?()
-                }
-            }
-        }
-        diagnosticsReport = ConnectionReport(
-            service: serviceStatus,
-            adapters: adapters,
-            lastFailure: lastFailure,
-            lastInstall: lastInstall
-        )
-    }
-
-    func installHooks() {
-        guard !isInstallingHooks else { return }
-        guard serviceStatus.running, let server = httpServer, server.isListening else {
-            diagnosticsError = "请先恢复本地事件服务"
-            return
-        }
-        guard let hookBinary = Self.resolveBundledHookBinary() else {
-            diagnosticsError = "找不到内置的 light-hook 执行程序，请重新构建应用。"
-            return
-        }
-
-        isInstallingHooks = true
-        diagnosticsError = ""
-        let listenPort = Int(server.boundPort)
-        let dataPath = self.dataDir
-        let home = self.testHome
-        let configEnvironment = home == nil ? environment : [:]
-
-        Task.detached { [weak self] in
-            let res = HookInstaller.installHooks(
-                sourceHookBinary: hookBinary,
-                userDataPath: dataPath,
-                port: listenPort,
-                homeDir: home,
-                env: configEnvironment
-            )
-            let targets = [res.claude, res.codex, res.antigravity]
-            let failures = targets.filter { $0.error != nil }
-            let outcome = InstallOutcome(
-                ok: failures.isEmpty,
-                summary: !failures.isEmpty
-                    ? failures.map(\.target).joined(separator: "、") + " 接入失败"
-                    : (targets.contains(where: \.changed) ? "Hooks 配置已更新" : "Hooks 配置已是最新"),
-                detail: HookInstaller.formatInstallResult(res)
-            )
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.lastInstall = outcome
-                self.isInstallingHooks = false
-                self.refreshDiagnostics()
-            }
-        }
-    }
-
-    static func resolveBundledHookBinary() -> String? {
-        let fm = FileManager.default
-        if let execURL = Bundle.main.executableURL {
-            let sibling = execURL.deletingLastPathComponent().appendingPathComponent("light-hook").path
-            if fm.isExecutableFile(atPath: sibling) { return sibling }
-        }
-        if let resURL = Bundle.main.resourceURL {
-            let inRes = resURL.appendingPathComponent("light-hook").path
-            if fm.isExecutableFile(atPath: inRes) { return inRes }
-        }
-        let argv0 = CommandLine.arguments.first ?? ""
-        if !argv0.isEmpty {
-            let dir = (argv0 as NSString).deletingLastPathComponent
-            let candidate = (dir as NSString).appendingPathComponent("light-hook")
-            if fm.isExecutableFile(atPath: candidate) { return candidate }
-        }
-        return nil
     }
 
     // MARK: - Titles & Timers

@@ -87,6 +87,9 @@ public final class CodexReviewWatcher: @unchecked Sendable {
         }
     }
 
+    // Called by the owner only after the listener has stopped submitting work.
+    func stopAndWait() { queue.sync { stopLocked() } }
+
     private func stopLocked() {
         timer?.cancel()
         timer = nil

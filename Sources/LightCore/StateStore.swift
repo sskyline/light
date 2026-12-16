@@ -31,12 +31,12 @@ public final class StateStore: @unchecked Sendable {
     private var lastPublishedAt: TimeInterval?
     private let pins = PinStorage()
     private var coordinator: SessionCoordinator?
-    private var changeHandler: (@Sendable (AppStateSnapshot) -> Void)?
+    private var changeHandler: (@MainActor @Sendable (AppStateSnapshot) -> Void)?
     private var eventHandler: (@Sendable (LightEvent) -> Void)?
     let onLookupJoined: (@Sendable (String) -> Void)?
     let onLookupCompleted: (@Sendable (String) -> Void)?
 
-    public var onStateChanged: (@Sendable (AppStateSnapshot) -> Void)? {
+    public var onStateChanged: (@MainActor @Sendable (AppStateSnapshot) -> Void)? {
         get { queue.sync { changeHandler } }
         set { queue.sync { changeHandler = newValue } }
     }
@@ -262,7 +262,7 @@ public final class StateStore: @unchecked Sendable {
                 destinations.entries[key] = .init(reported: target)
             }
             let changes = engine.restore(loaded.records)
-            apply(changes)
+            if changes.changed { apply(changes) } else { publish(immediate: true) }
         }
     }
 

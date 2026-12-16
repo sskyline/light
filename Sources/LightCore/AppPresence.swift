@@ -15,14 +15,20 @@ public final class PresenceWatcher: @unchecked Sendable {
     private var targetVersions: [SwitchTarget: UInt64] = [:]
     private var started = false
     private let probeBundleInstalled: ProbeClosure
-    private let onChange: @Sendable (PresenceState) -> Void
+    private var onChange: @Sendable (PresenceState) -> Void
 
     public init(
         probeBundleInstalled: @escaping ProbeClosure = { PresenceWatcher.defaultProbe(bundleID: $0) },
-        onChange: @escaping @Sendable (PresenceState) -> Void
+        onChange: @escaping @Sendable (PresenceState) -> Void = { _ in }
     ) {
         self.probeBundleInstalled = probeBundleInstalled
         self.onChange = onChange
+    }
+
+    func setChangeHandler(_ handler: @escaping @Sendable (PresenceState) -> Void) {
+        lock.lock()
+        onChange = handler
+        lock.unlock()
     }
 
     public static func defaultProbe(bundleID: String) -> Bool {
@@ -35,7 +41,7 @@ public final class PresenceWatcher: @unchecked Sendable {
         return state
     }
 
-    public func start() {
+    public func start(probeImmediately: Bool = true) {
         lock.lock()
         if started {
             lock.unlock()
@@ -44,7 +50,7 @@ public final class PresenceWatcher: @unchecked Sendable {
         started = true
         lifecycleVersion &+= 1
         lock.unlock()
-        probeNow()
+        if probeImmediately { probeNow() }
     }
 
     public func stop() {
@@ -122,6 +128,7 @@ public final class PresenceWatcher: @unchecked Sendable {
                 return
             }
             let snapshot = state
+            let onChange = self.onChange
             lastNotifiedVersion = stateVersion
             lock.unlock()
             onChange(snapshot)

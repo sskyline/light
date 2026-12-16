@@ -156,3 +156,20 @@ extension SessionRecord {
         return ResumeSpec(agent: identity.agent, sessionId: id, cwd: cwd)
     }
 }
+
+extension StateStore {
+    /// Read the last known working directory per provider in a single consistent pass.
+    public func recentWorkspaces() -> [AgentId: String] {
+        queue.sync {
+            var latest: [AgentId: (time: Date, cwd: String)] = [:]
+            for key in engine.order {
+                guard let row = engine.sessions[key], let cwd = row.resume?.cwd else { continue }
+                let date = ISO8601Date.parse(row.lastEventAt) ?? .distantPast
+                let agent = row.identity.agent
+                if let previous = latest[agent], previous.time >= date { continue }
+                latest[agent] = (date, cwd)
+            }
+            return latest.mapValues(\.cwd)
+        }
+    }
+}

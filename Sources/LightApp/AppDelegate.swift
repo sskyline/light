@@ -26,65 +26,6 @@ private final class FloatingPanel: NSPanel {
     }
 }
 
-@main
-struct LightMain {
-    static func main() {
-        let args = CommandLine.arguments
-        if args.contains("--install-hooks") {
-            runCLIInstallHooks()
-            return
-        }
-        if args.contains("--check-hooks") {
-            runCLICheckHooks()
-            return
-        }
-
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let delegate = AppDelegate()
-        app.delegate = delegate
-        withExtendedLifetime(delegate) {
-            app.run()
-        }
-    }
-
-    private static func runCLIInstallHooks() {
-        let dataDir = ProcessInfo.processInfo.environment["LIGHT_DATA_DIR"] ?? DataMigration.defaultDataDir()
-        let port = Int(ProcessInfo.processInfo.environment["LIGHT_PORT"] ?? "\(LocalHTTPServer.defaultPort)") ?? Int(LocalHTTPServer.defaultPort)
-        guard let hookBinary = resolveHookBinary() else {
-            fputs("Error: could not locate light-hook binary\n", stderr)
-            exit(1)
-        }
-        let res = HookInstaller.installHooks(sourceHookBinary: hookBinary, userDataPath: dataDir, port: port)
-        print(HookInstaller.formatInstallResult(res))
-        let hasError = res.claude.error != nil || res.codex.error != nil || res.antigravity.error != nil
-        exit(hasError ? 1 : 0)
-    }
-
-    private static func runCLICheckHooks() {
-        let connections = HookInstaller.readHookConnections()
-        for c in connections {
-            print("\(c.name): \(c.status) (\(c.configPath ?? ""))")
-        }
-        exit(0)
-    }
-
-    private static func resolveHookBinary() -> String? {
-        let fm = FileManager.default
-        if let execURL = Bundle.main.executableURL {
-            let sibling = execURL.deletingLastPathComponent().appendingPathComponent("light-hook").path
-            if fm.isExecutableFile(atPath: sibling) { return sibling }
-        }
-        let argv0 = CommandLine.arguments.first ?? ""
-        if !argv0.isEmpty {
-            let dir = (argv0 as NSString).deletingLastPathComponent
-            let candidate = (dir as NSString).appendingPathComponent("light-hook")
-            if fm.isExecutableFile(atPath: candidate) { return candidate }
-        }
-        return nil
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let smokeTest = CommandLine.arguments.contains("--smoke-test")
@@ -114,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var currentPanelWidth: CGFloat = 384
 
     override init() {
-        self.vm = LightViewModel(smokeTest: CommandLine.arguments.contains("--smoke-test"))
+        self.vm = LightViewModel(runtime: AppRuntime(configuration: RuntimeConfiguration(smokeTest: smokeTest)))
         super.init()
     }
 
@@ -150,7 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         capsulePanel.orderFrontRegardless()
-        vm.configureEnvironment(ProcessInfo.processInfo.environment)
         vm.startServices()
         if smokeTest {
             runSmokeSelfCheck()

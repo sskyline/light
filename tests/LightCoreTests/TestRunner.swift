@@ -38,6 +38,7 @@ struct LightTestRunner {
             SessionInvariantTests.allTests +
             SessionEngineTests.allTests +
             MetadataTests.allTests +
+            AppRuntimeTests.allTests +
             PinRegressionTests.allTests +
             PanelPlacementTests.allTests +
             ProgressOrderTests.allTests +
