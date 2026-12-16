@@ -16,11 +16,24 @@ public struct RuntimeConfiguration: Sendable {
     public init(environment: [String: String] = ProcessInfo.processInfo.environment, smokeTest: Bool = false) {
         self.environment = environment
         isSmokeTest = smokeTest
-        dataDir = environment["LIGHT_DATA_DIR"] ?? DataMigration.defaultDataDir()
-        let home = smokeTest ? environment["LIGHT_TEST_HOME"] : nil
-        homeOverride = home
-        paths = AgentConfigPaths.resolve(homeDir: home, env: home == nil ? environment : [:])
-        let requested = UInt16(environment["LIGHT_PORT"] ?? "") ?? LocalHTTPServer.defaultPort
-        port = requested == 0 && !smokeTest ? LocalHTTPServer.defaultPort : requested
+        let requested = environment["LIGHT_PORT"].flatMap(UInt16.init)
+        if smokeTest {
+            // Manual --smoke-test runs must also stay away from the user's profile.
+            let testHome = environment["LIGHT_TEST_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let override = testHome.flatMap { $0.isEmpty ? nil : $0 }
+            let home = override ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("light-smoke-" + UUID().uuidString).path
+            homeOverride = home
+            paths = AgentConfigPaths.resolve(homeDir: home, env: [:])
+            // Honor shared test paths only when the harness supplies an explicit test home.
+            let data = override == nil ? nil : environment["LIGHT_DATA_DIR"]
+            dataDir = data ?? (home as NSString).appendingPathComponent("data")
+            port = override == nil ? 0 : (requested ?? 0)
+        } else {
+            homeOverride = nil
+            paths = AgentConfigPaths.resolve(env: environment)
+            dataDir = environment["LIGHT_DATA_DIR"] ?? DataMigration.defaultDataDir()
+            port = requested.flatMap { $0 == 0 ? nil : $0 } ?? LocalHTTPServer.defaultPort
+        }
     }
 }

@@ -41,6 +41,13 @@ enum AppRuntimeTests {
             try expectEqual(normal.paths.codexDir, "/ignored/codex")
             try expectEqual(normal.paths.claudeDir, "/ignored/claude")
             try expectEqual(normal.homeOverride, nil)
+            let manual = RuntimeConfiguration(environment: [
+                "LIGHT_DATA_DIR": "/regular/data", "LIGHT_PORT": "51789", "LIGHT_TEST_HOME": " "
+            ], smokeTest: true)
+            let root = try require(manual.homeOverride)
+            try expect(root.hasPrefix(FileManager.default.temporaryDirectory.path))
+            try expect(manual.dataDir.hasPrefix(root + "/"))
+            try expectEqual(manual.port, 0)
         }
     }
 

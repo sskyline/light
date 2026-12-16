@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> Launching Light.app in --smoke-test mode..."
-export LIGHT_PORT=0 LIGHT_DATA_DIR="${TMP_DIR}/data" LIGHT_TEST_HOME="${TMP_DIR}/home"
+export TMPDIR="$TMP_DIR" LIGHT_PORT=0 LIGHT_DATA_DIR="${TMP_DIR}/data" LIGHT_TEST_HOME="${TMP_DIR}/home"
 export LIGHT_TEST_GROUP_PARENT="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export LIGHT_TEST_GROUP_CHILD="$(uuidgen | tr '[:upper:]' '[:lower:]')"
 export LIGHT_TEST_CODEX_PARENT="$(uuidgen | tr '[:upper:]' '[:lower:]')"
