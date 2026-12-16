@@ -163,34 +163,38 @@ public final class StateStore: @unchecked Sendable {
         send(.denial(thread: thread, turn: turn, reason: reason))
     }
 
-    public func acknowledgeApproval(key: String, id: Int) { send(.acknowledge(key: key, approvalIDs: [id])) }
+    /// Queue panel actions in input order. The UI does not wait for file writes.
+    /// suspendPersistence() runs on this same queue and drains any submitted edits before unlock.
+    public func submit(_ edit: SessionEdit) {
+        queue.async { [self] in _ = commit(edit) }
+    }
+
+    public func acknowledgeApproval(key: String, id: Int) {
+        queue.sync { _ = commit(.acknowledge(key: key, approvalIDs: [id])) }
+    }
+
     /// A slow jump may complete after a new denial. Confirm only what was visible on click.
     public func finishNavigation(_ request: NavigationRequest, acknowledge: Bool) -> Bool {
         queue.sync {
             guard destinations.entries[request.key]?.token == request.token else { return false }
             if acknowledge && !request.approvalIDs.isEmpty {
-                let input = SessionInput.acknowledge(key: request.key, approvalIDs: request.approvalIDs)
-                let changes = engine.reduce(input, at: Self.now())
-                apply(changes)
+                _ = commit(.acknowledge(key: request.key, approvalIDs: request.approvalIDs))
             }
             return true
         }
     }
 
-    public func acknowledgeApprovals(key: String, ids: Set<Int>) {
-        guard !ids.isEmpty else { return }
-        send(.acknowledge(key: key, approvalIDs: ids))
+    public func acknowledgeAllApprovals(key: String) {
+        queue.sync { _ = commit(.acknowledge(key: key, approvalIDs: nil)) }
     }
-
-    public func acknowledgeAllApprovals(key: String) { send(.acknowledge(key: key, approvalIDs: nil)) }
 
     @discardableResult
     public func setPinned(key: String, pinned: Bool) -> Bool {
-        commitUserChange(.pin(key: key, pinned: pinned))
+        queue.sync { commit(.pin(key: key, pinned: pinned)) }
     }
 
-    public func clearEvents() { _ = commitUserChange(.clearEvents) }
-    public func removeSession(key: String) { _ = commitUserChange(.remove(key)) }
+    public func clearEvents() { queue.sync { _ = commit(.clearEvents) } }
+    public func removeSession(key: String) { queue.sync { _ = commit(.remove(key)) } }
 
     public func clearAll() {
         queue.sync {
@@ -211,22 +215,20 @@ public final class StateStore: @unchecked Sendable {
     }
 
     // A user-visible pin or removal is committed to disk before we publish it.
-    private func commitUserChange(_ input: SessionInput) -> Bool {
-        queue.sync {
-            var candidate = engine
-            var changes = candidate.reduce(input, at: Self.now())
-            guard changes.changed else { return false }
-            if changes.savePins {
-                guard pins.commit(snapshotPins(from: candidate)) else {
-                    publish(immediate: true)
-                    return false
-                }
-                changes.savePins = false
+    private func commit(_ edit: SessionEdit) -> Bool {
+        var candidate = engine
+        var changes = candidate.reduce(.edit(edit), at: Self.now())
+        guard changes.changed else { return false }
+        if changes.savePins {
+            guard pins.commit(snapshotPins(from: candidate)) else {
+                publish(immediate: true)
+                return false
             }
-            engine = candidate
-            apply(changes)
-            return true
+            changes.savePins = false
         }
+        engine = candidate
+        apply(changes)
+        return true
     }
 
     @discardableResult

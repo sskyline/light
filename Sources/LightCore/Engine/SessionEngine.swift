@@ -7,6 +7,11 @@ enum SessionInput: Sendable {
     case adopt(child: String, parentID: String, name: String?)
     case ignore(String)
     case denial(thread: String, turn: String?, reason: String?)
+    case edit(SessionEdit)
+}
+
+/// The only state changes the session panel can request.
+public enum SessionEdit: Sendable {
     case acknowledge(key: String, approvalIDs: Set<Int>?)
     case clearEvents
     case remove(String)
@@ -62,6 +67,14 @@ struct SessionEngine: Sendable {
             remove(key, changes: &changes)
         case let .denial(thread, turn, reason):
             recordDenial(thread: thread, turn: turn, reason: reason, at: now, changes: &changes)
+        case .edit(let edit):
+            apply(edit, at: now, changes: &changes)
+        }
+        return changes
+    }
+
+    private mutating func apply(_ edit: SessionEdit, at now: SessionTime, changes: inout SessionChanges) {
+        switch edit {
         case let .acknowledge(key, ids):
             guard var session = sessions[key], !session.unread.isEmpty else { break }
             if let ids {
@@ -92,7 +105,6 @@ struct SessionEngine: Sendable {
             changes.savePins = true
             put(session, changes: &changes)
         }
-        return changes
     }
 
     mutating func restore(_ records: [SessionRecord]) -> SessionChanges {

@@ -98,23 +98,23 @@ final class LightViewModel {
 
     func clearEvents() {
         guard !isReadOnly else { return }
-        store.clearEvents()
+        store.submit(.clearEvents)
     }
 
     func removeSession(_ key: String) {
         guard !isReadOnly else { return }
-        store.removeSession(key: key)
+        store.submit(.remove(key))
     }
 
     func togglePin(_ session: SessionState) {
         guard !isReadOnly else { return }
-        store.setPinned(key: session.key, pinned: !session.isPinned)
+        store.submit(.pin(key: session.key, pinned: !session.isPinned))
     }
 
     func acknowledgeDisplayedApprovals(_ session: SessionState) {
         guard !isReadOnly else { return }
         let ids = Set((session.unreadApprovals ?? []).compactMap(\.approvalId))
-        store.acknowledgeApprovals(key: session.key, ids: ids)
+        store.submit(.acknowledge(key: session.key, approvalIDs: ids))
     }
 
     func effectiveJumpTarget(for session: SessionState) -> JumpTargetKind? {

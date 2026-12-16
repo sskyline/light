@@ -10,6 +10,7 @@ enum PinRegressionTests {
         ("Pins.optionalNavigationDoesNotInvalidatePin", optionalNavigationDoesNotInvalidatePin),
         ("Pins.lateAdoptionTransfersPinToRoot", lateAdoptionTransfersPinToRoot),
         ("Pins.unreadablePinFileIsNotOverwritten", unreadablePinFileIsNotOverwritten),
+        ("Pins.pendingUIEditsDrainBeforeUnlock", pendingUIEditsDrainBeforeUnlock),
         ("Pins.drainBeforeUnlockKeepsLatestState", drainBeforeUnlockKeepsLatestState),
         ("Pins.readOnlyAndPartialFilesRejectMutations", readOnlyAndPartialFilesRejectMutations),
         ("Navigation.terminalWinsDuringDesktopLookup", terminalWinsDuringDesktopLookup),
@@ -20,6 +21,24 @@ enum PinRegressionTests {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
         try body(home)
+    }
+
+    private static func pendingUIEditsDrainBeforeUnlock() throws {
+        try withHome { home in
+            let path = home.appendingPathComponent("pins.json").path
+            let writer = StateStore(pinnedFilePath: path)
+            for id in ["a", "b"] {
+                writer.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id, message: id))
+                writer.submit(.pin(key: "codex::" + id, pinned: true))
+            }
+            writer.submit(.clearEvents)
+            writer.submit(.remove("codex::a"))
+            writer.suspendPersistence()
+            let restored = StateStore(pinnedFilePath: path).getState().sessions
+            try expectEqual(restored.map(\.key), ["codex::b"])
+            try expect(restored[0].recent.isEmpty)
+            try expectEqual(restored[0].lastPrompt, "b")
+        }
     }
 
     private static func firstNetworkEventKeepsRestoredPin() throws {
