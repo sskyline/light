@@ -406,8 +406,11 @@ public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable
 public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var sessions: [SessionState]
 
-    public init(sessions: [SessionState] = []) {
+    public var pinWarning: String?
+
+    public init(sessions: [SessionState] = [], pinWarning: String? = nil) {
         self.sessions = sessions
+        self.pinWarning = pinWarning
     }
 }
 

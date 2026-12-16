@@ -15,6 +15,7 @@ final class LightViewModel: ObservableObject {
     private var codexThreadInfo: [String: CodexThreadInfo] = [:]
     @Published var presence: PresenceState = PresenceState()
     @Published var serviceStatus: ServiceStatus = ServiceStatus(running: false, status: "正在启动", address: "127.0.0.1:51789")
+    @Published private(set) var pinWarning: String?
     @Published var isPanelOpen: Bool = false
     @Published var showingDiagnostics: Bool = false
     @Published var pickedSession: String?
@@ -36,8 +37,8 @@ final class LightViewModel: ObservableObject {
             self?.store.refreshAllDestinations()
         }
     }
-    private lazy var codexReviews = CodexReviewWatcher(dbPath: codexDatabase) { [store] thread, reason in
-        store.recordCodexDenial(thread: thread, reason: reason)
+    private lazy var codexReviews = CodexReviewWatcher(dbPath: codexDatabase) { [store] review in
+        store.recordCodexDenial(thread: review.thread, turn: review.turn, reason: review.reason)
     }
     private var codexDatabase: String { (configPaths.codexDir as NSString).appendingPathComponent("state_5.sqlite") }
     private var configPaths: AgentConfigPaths {
@@ -91,6 +92,7 @@ final class LightViewModel: ObservableObject {
         self.store.onStateChanged = { [weak self] snapshot in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                self.pinWarning = snapshot.pinWarning
                 self.sessions = snapshot.sessions
                 let keys = Set(snapshot.sessions.map(\.key))
                 self.titleMisses = self.titleMisses.filter { keys.contains($0.key) }
@@ -248,7 +250,9 @@ final class LightViewModel: ObservableObject {
         case .listening(let actualPort):
             guard server.isListening else { return }
             serviceStatus = ServiceStatus(running: true, status: "监听中", address: "127.0.0.1:\(actualPort)", readOnly: false)
-            sessions = store.getState().sessions
+            let snapshot = store.getState()
+            sessions = snapshot.sessions
+            pinWarning = snapshot.pinWarning
             if smokeTest {
                 FileHandle.standardOutput.write(Data("LIGHT_TEST_PORT=\(actualPort)\n".utf8))
             }
@@ -266,7 +270,9 @@ final class LightViewModel: ObservableObject {
             DirectoryLock.release(writerLockFD)
             writerLockFD = -1
         }
-        sessions = store.getState().sessions
+        let snapshot = store.getState()
+        sessions = snapshot.sessions
+        pinWarning = snapshot.pinWarning
         serviceStatus = ServiceStatus(
             running: false,
             status: "\(reason)，固定列表只读",

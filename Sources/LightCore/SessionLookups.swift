@@ -509,7 +509,7 @@ public final class CodexReviewWatcher: @unchecked Sendable {
     }
 
     private let dbPath: String
-    private let onDenied: @Sendable (String, String?) -> Void
+    private let onReview: @Sendable (CodexDenial) -> Void
     private let queue = DispatchQueue(label: "com.light.codex-reviews")
     private var turns: [String: TrackedTurn] = [:]
     private var reportedOrder: [String] = []
@@ -518,12 +518,16 @@ public final class CodexReviewWatcher: @unchecked Sendable {
     private var generation: Int = 0
     private var timer: DispatchSourceTimer?
 
-    public init(
+    public convenience init(
         dbPath: String = (AgentConfigPaths.resolve().codexDir as NSString).appendingPathComponent("state_5.sqlite"),
         onDenied: @escaping @Sendable (String, String?) -> Void
     ) {
+        self.init(dbPath: dbPath, onReview: { row in onDenied(row.thread, row.reason) })
+    }
+
+    public init(dbPath: String, onReview: @escaping @Sendable (CodexDenial) -> Void) {
         self.dbPath = dbPath
-        self.onDenied = onDenied
+        self.onReview = onReview
     }
 
     public func track(thread: String?, turn: String?, event: EventType) {
@@ -533,14 +537,13 @@ public final class CodexReviewWatcher: @unchecked Sendable {
     }
 
     private func trackLocked(thread: String?, turn: String?, event: EventType) {
-        guard let thread, Validation.isSessionUUID(thread) else { return }
-        if event == .sessionEnd || turn == nil || !Validation.isSessionUUID(turn!) {
+        guard let thread = thread?.lowercased(), Validation.isSessionUUID(thread) else { return }
+        guard event != .sessionEnd, let turnId = turn?.lowercased(), Validation.isSessionUUID(turnId) else {
             if event == .sessionEnd || event == .userPrompt {
                 turns.removeValue(forKey: thread)
             }
             return
         }
-        let turnId = turn!
         if let existing = turns[thread], existing.id != turnId {
             if event != .userPrompt { return }
             turns[thread] = TrackedTurn(id: turnId, expires: Date())
@@ -605,7 +608,7 @@ public final class CodexReviewWatcher: @unchecked Sendable {
                 let oldest = reportedOrder.removeFirst()
                 reportedSet.remove(oldest)
             }
-            onDenied(row.thread, row.reason)
+            onReview(row)
         }
         revision = currentRevision
     }

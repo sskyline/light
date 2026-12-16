@@ -6,6 +6,10 @@ enum PinRegressionTests {
         ("Pins.firstNetworkEventKeepsRestoredPin", firstNetworkEventKeepsRestoredPin),
         ("Pins.startupAndTimestampRoundTrip", startupAndTimestampRoundTrip),
         ("Pins.shortKeysPreserveDistinctSessions", shortKeysPreserveDistinctSessions),
+        ("Pins.failedWriteDoesNotPublishPin", failedWriteDoesNotPublishPin),
+        ("Pins.optionalNavigationDoesNotInvalidatePin", optionalNavigationDoesNotInvalidatePin),
+        ("Pins.lateAdoptionTransfersPinToRoot", lateAdoptionTransfersPinToRoot),
+        ("Pins.unreadablePinFileIsNotOverwritten", unreadablePinFileIsNotOverwritten),
         ("Navigation.terminalWinsDuringDesktopLookup", terminalWinsDuringDesktopLookup),
     ]
 
@@ -90,6 +94,71 @@ enum PinRegressionTests {
             try expect(restored.setPinned(key: "claude-code::\(first)", pinned: true))
             let afterRestart = StateStore(pinnedFilePath: file.path).getState().sessions
             try expectEqual(Set(afterRestart.map(\.key)), Set(["claude-code::\(short)", "claude-code::\(first)"]))
+        }
+    }
+
+    private static func failedWriteDoesNotPublishPin() throws {
+        try withHome { home in
+            let parent = home.appendingPathComponent("not-a-directory")
+            try Data().write(to: parent)
+            let store = StateStore(pinnedFilePath: parent.appendingPathComponent("pins.json").path)
+            store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: "task"))
+            try expect(!store.setPinned(key: "codex::task", pinned: true))
+            try expectEqual(store.getState().sessions.first?.isPinned, false)
+        }
+    }
+
+    private static func optionalNavigationDoesNotInvalidatePin() throws {
+        try withHome { home in
+            let url = home.appendingPathComponent("pins.json")
+            let id = UUID().uuidString.lowercased()
+            let store = StateStore(pinnedFilePath: url.path)
+            store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: id, message: "Keep me"))
+            try expect(store.setPinned(key: "claude-code::" + id, pinned: true))
+            var file = try require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var sessions = try require(file["sessions"] as? [[String: Any]])
+            for jump in [["kind": "retired-app", "id": id], ["kind": "rex", "id": "bad"]] {
+                sessions[0]["jump"] = jump
+                file["sessions"] = sessions
+                try JSONSerialization.data(withJSONObject: file).write(to: url)
+                let loaded = StateStore(pinnedFilePath: url.path)
+                let session = try require(loaded.getState().sessions.first)
+                try expect(session.isPinned)
+                try expectEqual(session.lastPrompt, "Keep me")
+                try expect(session.jumpTarget == nil)
+                try expectEqual(loaded.getResumeContext(key: session.key)?.sessionId, id)
+            }
+        }
+    }
+
+    private static func lateAdoptionTransfersPinToRoot() throws {
+        try withHome { home in
+            let path = home.appendingPathComponent("pins.json").path
+            let childId = UUID().uuidString.lowercased()
+            let rootId = UUID().uuidString.lowercased()
+            let store = StateStore(pinnedFilePath: path)
+            store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: childId))
+            try expect(store.setPinned(key: "codex::" + childId, pinned: true))
+            store.adoptSessionAsSubagent(childKey: "codex::" + childId, parentSessionId: rootId, name: nil)
+            for reader in [store, StateStore(pinnedFilePath: path)] {
+                let pins = reader.getState().sessions.filter(\.isPinned)
+                try expectEqual(pins.map(\.key), ["codex::" + rootId])
+                try expectEqual(reader.getResumeContext(key: "codex::" + rootId)?.sessionId, rootId)
+            }
+        }
+    }
+
+    private static func unreadablePinFileIsNotOverwritten() throws {
+        try withHome { home in
+            let url = home.appendingPathComponent("pins.json")
+            for raw in ["{partial", #"{"version":999,"sessions":[]}"#] {
+                let data = Data(raw.utf8)
+                try data.write(to: url)
+                let store = StateStore(pinnedFilePath: url.path)
+                store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: "task"))
+                try expect(!store.setPinned(key: "codex::task", pinned: true))
+                try expectEqual(try Data(contentsOf: url), data)
+            }
         }
     }
 

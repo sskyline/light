@@ -75,7 +75,7 @@ private extension SessionRecord {
             startedAt: turn.startedAt ?? lastEventAt, lastEventAt: lastEventAt,
             endedAt: running ? nil : turn.end?.timestamp ?? lastEventAt
         )
-        let interval = ownStatus == .waiting ? timeouts.waiting : timeouts.childWorking
+        let interval = ownStatus == .waiting ? timeouts.staleWaitingSeconds : timeouts.subagentStaleWorkingSeconds
         return ChildTask(state: task, turn: turn.identity, deadline: running ? min(activityDeadline ?? now + interval, now + interval) : nil)
     }
 }

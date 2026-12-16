@@ -64,9 +64,9 @@ extension SessionEngine {
             if event.type == .autoApprovalFailed {
                 alert.approvalId = nextApprovalID()
                 session.unread.insert(alert, at: 0)
-                session.denialDeadline = now.uptime + timeouts.waiting
+                session.denialDeadline = now.uptime + timeouts.staleWaitingSeconds
             } else {
-                session.errorDeadline = now.uptime + timeouts.error
+                session.errorDeadline = now.uptime + timeouts.errorLingerSeconds
             }
             session.doneDeadline = nil
             session.record(alert)
@@ -125,7 +125,7 @@ private extension ChildTask {
         case .notification, .sessionStart:
             break
         }
-        deadline = state.isRunning ? now + (state.status == .waiting ? timeouts.waiting : timeouts.childWorking) : nil
+        deadline = state.isRunning ? now + (state.status == .waiting ? timeouts.staleWaitingSeconds : timeouts.subagentStaleWorkingSeconds) : nil
     }
 }
 

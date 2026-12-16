@@ -111,6 +111,14 @@ struct ExpandPanelView: View {
             }
             .frame(minHeight: 26)
 
+            if let warning = vm.pinWarning {
+                Label(warning, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(LightTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("pin-warning")
+            }
+
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 12) {
                     if !active.isEmpty {

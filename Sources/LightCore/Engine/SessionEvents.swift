@@ -137,11 +137,11 @@ private extension SessionRecord {
         case .autoApprovalFailed:
             turn.activity = nil
             turn.currentTool = nil
-            denialDeadline = now + timeouts.waiting
+            denialDeadline = now + timeouts.staleWaitingSeconds
             doneDeadline = nil
         case .stop:
             turn.finish(.stop, at: timestamp)
-            doneDeadline = active || hasAlert ? nil : now + timeouts.done
+            doneDeadline = active || hasAlert ? nil : now + timeouts.doneLingerSeconds
         case .interrupt:
             turn.finish(.interrupt, at: timestamp)
             for (id, child) in children where child.state.isRunning { children[id]?.finish(at: timestamp) }
@@ -150,7 +150,7 @@ private extension SessionRecord {
             clearAlerts()
         case .error:
             turn.finish(.error, at: timestamp)
-            errorDeadline = now + timeouts.error
+            errorDeadline = now + timeouts.errorLingerSeconds
             doneDeadline = nil
         case .notification, .sessionEnd, .subagentStart, .subagentStop:
             return

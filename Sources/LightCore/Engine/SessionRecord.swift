@@ -8,13 +8,31 @@ struct SessionTime: Sendable {
     var timestamp: String { ISO8601Date.string(from: wall) }
 }
 
-struct SessionTimeouts: Sendable {
-    var done: TimeInterval = 8
-    var error: TimeInterval = 5
-    var working: TimeInterval = 240
-    var waiting: TimeInterval = 60
-    var childWorking: TimeInterval = 240
-    var idle: TimeInterval = 3600
+public struct SessionTimeouts: Sendable {
+    public var doneLingerSeconds: TimeInterval
+    public var errorLingerSeconds: TimeInterval
+    public var staleWorkingSeconds: TimeInterval
+    public var staleWaitingSeconds: TimeInterval
+    public var subagentStaleWorkingSeconds: TimeInterval
+    public var idleGCSeconds: TimeInterval
+
+    public init(
+        doneLingerSeconds: TimeInterval = 8,
+        errorLingerSeconds: TimeInterval = 5,
+        staleWorkingSeconds: TimeInterval = 4 * 60,
+        staleWaitingSeconds: TimeInterval = 60,
+        subagentStaleWorkingSeconds: TimeInterval = 4 * 60,
+        idleGCSeconds: TimeInterval = 60 * 60
+    ) {
+        self.doneLingerSeconds = doneLingerSeconds
+        self.errorLingerSeconds = errorLingerSeconds
+        self.staleWorkingSeconds = staleWorkingSeconds
+        self.staleWaitingSeconds = staleWaitingSeconds
+        self.subagentStaleWorkingSeconds = subagentStaleWorkingSeconds
+        self.idleGCSeconds = idleGCSeconds
+    }
+
+    public static let `default` = SessionTimeouts()
 }
 
 struct SessionTurn: Sendable {
@@ -103,13 +121,13 @@ struct SessionRecord: Sendable {
     }
 
     mutating func scheduleGC(at now: TimeInterval, timeouts: SessionTimeouts) {
-        gcDeadline = isPinned || !unread.isEmpty ? nil : now + timeouts.idle
+        gcDeadline = isPinned || !unread.isEmpty ? nil : now + timeouts.idleGCSeconds
     }
 
     mutating func updateActivityDeadline(at now: TimeInterval, timeouts: SessionTimeouts) {
         switch turn.activity {
-        case .waiting: activityDeadline = now + timeouts.waiting
-        case .working: activityDeadline = now + timeouts.working
+        case .waiting: activityDeadline = now + timeouts.staleWaitingSeconds
+        case .working: activityDeadline = now + timeouts.staleWorkingSeconds
         case nil: activityDeadline = nil
         }
     }
@@ -119,10 +137,10 @@ struct SessionRecord: Sendable {
             if turn.startedAt == nil { turn.startedAt = timestamp }
             doneDeadline = nil
             // Child progress keeps a working parent alive, but cannot extend a pending approval.
-            if turn.activity == .working { activityDeadline = now + timeouts.working }
+            if turn.activity == .working { activityDeadline = now + timeouts.staleWorkingSeconds }
         } else if wasActive {
             turn.end = TurnEnd(type: errorDeadline == nil ? .stop : .error, timestamp: timestamp)
-            if !hasAlert { doneDeadline = now + timeouts.done }
+            if !hasAlert { doneDeadline = now + timeouts.doneLingerSeconds }
         }
         if !active && !hasAlert && doneDeadline == nil { turn.startedAt = nil }
     }
