@@ -5,6 +5,8 @@ enum SessionEngineTests {
     @MainActor static let allTests: [LightTest] = [
         ("Engine.alertDeadlinesAreIndependentOfWork", alertDeadlinesAreIndependentOfWork),
         ("Engine.expiryUsesMonotonicTime", expiryUsesMonotonicTime),
+        ("Engine.singleTimerReschedulesBursts", singleTimerReschedulesBursts),
+        ("Engine.zeroIdleIntervalDoesNotSpin", zeroIdleIntervalDoesNotSpin),
         ("Engine.waitingParentAndChildHaveIndependentDeadlines", waitingParentAndChildHaveIndependentDeadlines),
         ("Engine.replayAndTurnBoundaries", replayAndTurnBoundaries),
         ("Engine.cyclicRelationshipsCannotDeleteRoot", cyclicRelationshipsCannotDeleteRoot)
@@ -37,6 +39,34 @@ enum SessionEngineTests {
         try expect(engine.sessions[key]?.nextDeadline == nil)
         _ = engine.reduce(.acknowledge(key: key, approvalIDs: nil), at: time(300))
         _ = engine.reduce(.deadline(key), at: time(3900))
+        try expect(engine.sessions.isEmpty)
+    }
+
+    private static func singleTimerReschedulesBursts() throws {
+        let queue = DispatchQueue(label: "com.light.test-deadlines")
+        try queue.sync {
+            let driver = SessionDeadlines(queue: queue, onWake: {})
+            let future = ProcessInfo.processInfo.systemUptime + 1000
+            for i in 0..<10_000 { driver.set(future + Double(i), for: "one") }
+            try expectEqual(driver.count, 1)
+            try expectEqual(driver.wakeTime, future)
+            driver.set(future - 10, for: "two")
+            driver.set(future - 10, for: "three")
+            try expectEqual(driver.wakeTime, future - 10)
+            try expectEqual(Set(driver.due(at: future - 10)), ["two", "three"])
+            try expectEqual(driver.wakeTime, future + 9999)
+            try expect(driver.due(at: future).isEmpty)
+            driver.set(nil, for: "one")
+            try expectEqual(driver.count, 0)
+            try expect(driver.wakeTime == nil)
+        }
+    }
+
+    private static func zeroIdleIntervalDoesNotSpin() throws {
+        var engine = SessionEngine(timeouts: SessionTimeouts(idleGCSeconds: 0))
+        _ = engine.reduce(event(.userPrompt), at: time(1))
+        try expectEqual(engine.sessions[key]?.nextDeadline, 241)
+        _ = engine.reduce(.deadline(key), at: time(241))
         try expect(engine.sessions.isEmpty)
     }
 

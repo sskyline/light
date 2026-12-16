@@ -103,7 +103,9 @@ struct SessionRecord: Sendable {
     }
 
     var nextDeadline: TimeInterval? {
-        let own = [activityDeadline, doneDeadline, errorDeadline, denialDeadline, gcDeadline].compactMap { $0 }.min()
+        // Active sessions are ineligible for collection. A zero GC interval must not spin.
+        let gc = status == .idle ? gcDeadline : nil
+        let own = [activityDeadline, doneDeadline, errorDeadline, denialDeadline, gc].compactMap { $0 }.min()
         return children.values.reduce(own) { earliest, task in
             guard let expiry = task.deadline else { return earliest }
             return min(earliest ?? expiry, expiry)

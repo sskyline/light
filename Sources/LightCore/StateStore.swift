@@ -26,7 +26,7 @@ public final class StateStore: @unchecked Sendable {
     let lookupQueue = DispatchQueue(label: "com.light.desktop-lookup", attributes: .concurrent)
     private(set) var engine: SessionEngine
     var destinations: SessionDestinations
-    private var timers: [String: (deadline: TimeInterval, item: DispatchWorkItem)] = [:]
+    private lazy var deadlines = SessionDeadlines(queue: queue) { [weak self] in self?.expireDeadlines() }
     private var pendingPublish: DispatchWorkItem?
     private var lastPublishedAt: TimeInterval?
     private let pins = PinStorage()
@@ -73,7 +73,7 @@ public final class StateStore: @unchecked Sendable {
         queue.sync {
             coordinator?.stop()
             coordinator = SessionCoordinator(queue: queue, reader: reader) { [weak self] actions in
-                self?.applyMetadata(actions)
+                self?.applyBatch(actions, at: Self.now(), metadataChanged: true)
             }
             var initial = SessionChanges()
             initial.touched = Set(engine.order)
@@ -92,9 +92,15 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
-    private func applyMetadata(_ actions: [SessionInput]) {
-        var batch = SessionChanges()
+    private func expireDeadlines() {
         let now = Self.now()
+        let expired = deadlines.due(at: now.uptime)
+        applyBatch(expired.map(SessionInput.deadline), at: now)
+    }
+
+    // Both background lookups and simultaneous expiries publish one coherent state.
+    private func applyBatch(_ actions: [SessionInput], at now: SessionTime, metadataChanged: Bool = false) {
+        var batch = SessionChanges()
         for action in actions {
             let change = engine.reduce(action, at: now)
             batch.touched.formUnion(change.touched)
@@ -102,7 +108,7 @@ public final class StateStore: @unchecked Sendable {
             batch.savePins = batch.savePins || change.savePins
         }
         batch.immediate = true
-        if batch.changed { apply(batch) } else { publish(immediate: true) }
+        if batch.changed { apply(batch) } else if metadataChanged { publish(immediate: true) }
     }
 
     public func getState() -> AppStateSnapshot {
@@ -215,7 +221,7 @@ public final class StateStore: @unchecked Sendable {
     private func apply(_ changes: SessionChanges) -> DispatchWorkItem? {
         guard changes.changed else { return nil }
         for key in changes.removed {
-            timers.removeValue(forKey: key)?.item.cancel()
+            deadlines.set(nil, for: key)
             destinations.entries.removeValue(forKey: key)
         }
         coordinator?.observe(changes, sessions: engine.sessions)
@@ -224,29 +230,12 @@ public final class StateStore: @unchecked Sendable {
            destinations.observe(host, identity: record.identity), record.isPinned { save = true }
         for key in changes.touched {
             guard let session = engine.sessions[key] else { continue }
-            scheduleDeadline(for: session)
+            deadlines.set(session.nextDeadline, for: key)
             if destinations.shouldDiscover(session) { startLookup(key: key, refresh: false) }
         }
         let write = save ? schedulePinSave() : nil
         publish(immediate: changes.immediate)
         return write
-    }
-
-    private func scheduleDeadline(for session: SessionRecord) {
-        let key = session.key
-        let next = session.nextDeadline
-        guard timers[key]?.deadline != next else { return }
-        timers.removeValue(forKey: key)?.item.cancel()
-        guard let next else { return }
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, self.timers[key]?.deadline == next else { return }
-            self.timers.removeValue(forKey: key)
-            let changes = self.engine.reduce(.deadline(key), at: Self.now())
-            self.apply(changes)
-            if !changes.changed, let current = self.engine.sessions[key] { self.scheduleDeadline(for: current) }
-        }
-        timers[key] = (next, item)
-        queue.asyncAfter(deadline: .now() + max(0, next - ProcessInfo.processInfo.systemUptime), execute: item)
     }
 
     private func snapshot() -> AppStateSnapshot {
