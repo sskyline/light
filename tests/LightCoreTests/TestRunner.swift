@@ -43,6 +43,7 @@ struct LightTestRunner {
             PanelPlacementTests.allTests +
             ProgressOrderTests.allTests +
             HTTPAndHookTests.allTests +
+            EventContractTests.allTests +
             HookDiagnosticsTests.allTests +
             HTTPParserRegressionTests.allTests +
             NavigationAndLookupTests.allTests +

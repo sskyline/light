@@ -86,18 +86,6 @@ public enum JumpTarget: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-public struct TerminalPayload: Codable, Equatable, Hashable, Sendable {
-    public var kind: String
-    public var id: String
-    public var session: String?
-
-    public init(kind: String, id: String, session: String? = nil) {
-        self.kind = kind
-        self.id = id
-        self.session = session
-    }
-}
-
 public struct ResumeSpec: Equatable, Sendable {
     public var agent: AgentId
     public var sessionId: String

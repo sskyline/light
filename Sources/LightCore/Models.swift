@@ -1,11 +1,6 @@
 import Foundation
 
-public enum AgentId: String, Codable, CaseIterable, Hashable, Sendable {
-    case claudeCode = "claude-code"
-    case codex = "codex"
-    case antigravity = "antigravity"
-    case trae = "trae"
-
+extension AgentId {
     public static let displayOrder: [AgentId] = [.claudeCode, .codex, .antigravity, .trae]
 
     public var shortName: String {
@@ -54,21 +49,7 @@ public enum AgentStatus: String, Codable, Hashable, Sendable {
     }
 }
 
-public enum EventType: String, Codable, Hashable, Sendable {
-    case sessionStart = "session_start"
-    case sessionEnd = "session_end"
-    case userPrompt = "user_prompt"
-    case toolUse = "tool_use"
-    case approvalRequest = "approval_request"
-    case autoApprovalFailed = "auto_approval_failed"
-    case toolResult = "tool_result"
-    case stop
-    case interrupt
-    case notification
-    case error
-    case subagentStart = "subagent_start"
-    case subagentStop = "subagent_stop"
-
+extension EventType {
     public var displayLabel: String {
         switch self {
         case .sessionStart: return "会话开始"
@@ -148,64 +129,6 @@ public struct LightEvent: Codable, Equatable, Hashable, Sendable {
         self.approvalId = approvalId
         self.message = message
         self.timestamp = timestamp
-    }
-}
-
-public struct RawIncomingEvent: Sendable {
-    public var agent: AgentId
-    public var type: EventType
-    public var sessionId: String?
-    public var parentSessionId: String?
-    public var subagentId: String?
-    public var subagentName: String?
-    public var turnId: String?
-    public var cwd: String?
-    public var terminal: TerminalPayload?
-    public var terminalProvided: Bool
-    public var tool: String?
-    public var toolTarget: String?
-    public var toolCallId: String?
-    public var message: String?
-    public var timestamp: String?
-    public var autoApprovalFailed: Bool
-    public var isInternalPrompt: Bool
-
-    public init(
-        agent: AgentId,
-        type: EventType,
-        sessionId: String? = nil,
-        parentSessionId: String? = nil,
-        subagentId: String? = nil,
-        subagentName: String? = nil,
-        turnId: String? = nil,
-        cwd: String? = nil,
-        terminal: TerminalPayload? = nil,
-        terminalProvided: Bool = false,
-        tool: String? = nil,
-        toolTarget: String? = nil,
-        toolCallId: String? = nil,
-        message: String? = nil,
-        timestamp: String? = nil,
-        autoApprovalFailed: Bool = false,
-        isInternalPrompt: Bool = false
-    ) {
-        self.agent = agent
-        self.type = type
-        self.sessionId = sessionId
-        self.parentSessionId = parentSessionId
-        self.subagentId = subagentId
-        self.subagentName = subagentName
-        self.turnId = turnId
-        self.cwd = cwd
-        self.terminal = terminal
-        self.terminalProvided = terminalProvided
-        self.tool = tool
-        self.toolTarget = toolTarget
-        self.toolCallId = toolCallId
-        self.message = message
-        self.timestamp = timestamp
-        self.autoApprovalFailed = autoApprovalFailed
-        self.isInternalPrompt = isInternalPrompt
     }
 }
 

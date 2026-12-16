@@ -118,17 +118,21 @@ public final class StateStore: @unchecked Sendable {
 
     @discardableResult
     public func ingest(_ rawEvent: RawIncomingEvent) -> LightEvent {
-        let (event, callback, write) = queue.sync {
+        receive(rawEvent).event
+    }
+
+    func receive(_ rawEvent: RawIncomingEvent) -> (event: LightEvent, accepted: Bool) {
+        let (event, accepted, callback, write) = queue.sync {
             let changes = engine.reduce(.hook(rawEvent), at: Self.now())
             let write = apply(changes)
             // Even an ignored event receives a normalized reply under the original HTTP contract.
             guard let event = changes.event else { preconditionFailure("Missing Hook event") }
-            return (event, eventHandler, write)
+            return (event, changes.changed, eventHandler, write)
         }
         // A pinned turn boundary is durable on return. Do not hold the state queue during I/O.
         if rawEvent.type.isMilestone { write?.wait() }
         callback?(event)
-        return event
+        return (event, accepted)
     }
 
     public func adoptSessionAsSubagent(childKey: String, parentSessionId: String, name: String?) {

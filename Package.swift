@@ -12,8 +12,10 @@ let package = Package(
         .executable(name: "light-hook", targets: ["LightHook"])
     ],
     targets: [
+        .target(name: "LightEvents"),
         .target(
             name: "LightCore",
+            dependencies: ["LightEvents"],
             path: "Sources/LightCore",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -32,6 +34,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "LightHook",
+            dependencies: ["LightEvents"],
             path: "Sources/LightHook"
         ),
         .executableTarget(
