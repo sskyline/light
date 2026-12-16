@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
-VERSION="${LIGHT_VERSION:-1.2.0}"
+VERSION="${LIGHT_VERSION:-1.3.0}"
 OUT_DIR="${ROOT}/release/macos"
 if [[ "${CONFIG}" == debug ]]; then
   OUT_DIR="${ROOT}/.build/dev"

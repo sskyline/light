@@ -1,6 +1,7 @@
 # Light 文档
 
 - [开发与运行](../README.md)
+- [Light 1.3.0 更新与安装](releases/1.3.0.md)
 - [原生架构与维护指南](architecture.md)
 - [Hook 接入与排障](hooks.md)
 - [子 Agent 并发聚合设计记录](subagents-prd.md)
