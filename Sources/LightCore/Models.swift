@@ -269,7 +269,7 @@ public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable
     public var recent: [LightEvent]
 
     public var isPinned: Bool { pinned == true }
-    public var activeSubagentCount: Int { (subagents ?? []).filter(\.isRunning).count }
+    public var activeSubagentCount: Int { subagents?.lazy.filter(\.isRunning).count ?? 0 }
     public var hasSubagents: Bool { subagents?.isEmpty == false }
 
     public init(
@@ -458,11 +458,8 @@ public enum ISO8601Date {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
-    private static let basicFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f
-    }()
+    private static let seconds = Date.ISO8601FormatStyle()
+    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let localTimeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -487,10 +484,9 @@ public enum ISO8601Date {
     }
 
     public static func parse(_ raw: String) -> Date? {
-        lock.lock()
-        defer { lock.unlock() }
-        if let d = fractionalFormatter.date(from: raw) { return d }
-        return basicFormatter.date(from: raw)
+        // Immutable format styles let the store, metadata service and view labels parse concurrently.
+        let style = raw.utf8.contains(UInt8(ascii: ".")) ? fractional : seconds
+        return try? style.parse(raw)
     }
 
     public static func formatClockTime(_ raw: String) -> String {

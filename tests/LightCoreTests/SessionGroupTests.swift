@@ -7,7 +7,8 @@ enum SessionGroupTests {
         ("SessionGroup.antigravityQuoteLookup", quoteLookup),
         ("SessionGroup.childrenAndOrdering", childrenAndOrdering),
         ("SessionGroup.activityTimeLabels", activityTimeLabels),
-        ("SessionGroup.selectionAndClockPolicy", selectionAndClockPolicy)
+        ("SessionGroup.selectionAndClockPolicy", selectionAndClockPolicy),
+        ("SessionGroup.timestampCompatibility", timestampCompatibility)
     ]
 
     static func quoteLookup() throws {
@@ -66,6 +67,20 @@ enum SessionGroupTests {
         try expectEqual(SessionSelection.selected("idle").expandedKey(in: alert, showIdle: false), "error")
         try expectEqual(SessionSelection.selected("gone").expandedKey(in: busy, showIdle: true), "work")
         try expect(SessionSelection.collapsed.expandedKey(in: busy, showIdle: true) == nil)
+    }
+
+    static func timestampCompatibility() throws {
+        let base = try require(ISO8601Date.parse("2026-12-02T06:26:23Z"))
+        try expectEqual(ISO8601Date.parse("2026-12-02T14:26:23+08:00"), base)
+        try expectEqual(ISO8601Date.parse("2026-12-02T01:26:23.000-05:00"), base)
+        let precise = try require(ISO8601Date.parse("2026-12-02T06:26:23.123456Z"))
+        try expect(abs(precise.timeIntervalSince(base) - 0.123456) < 0.001)
+        try expect(ISO8601Date.parse("invalid timestamp") == nil)
+        for i in 0..<64 {
+            let date = base.addingTimeInterval(Double(i) / 64)
+            let decoded = try require(ISO8601Date.parse(ISO8601Date.string(from: date)))
+            try expect(abs(decoded.timeIntervalSince(date)) < 0.001)
+        }
     }
 
     static func activityTimeLabels() throws {

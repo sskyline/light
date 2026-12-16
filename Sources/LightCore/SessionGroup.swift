@@ -12,8 +12,9 @@ public struct SessionGroup: Identifiable, Sendable {
     public let hasUnread: Bool
 
     public static func make(from sessions: [SessionState], parentKeys: [String: String]) -> [SessionGroup] {
-        let visible = Set(sessions.map(\.key))
+        let visible: Set<String> = parentKeys.isEmpty ? [] : Set(sessions.map(\.key))
         func rootKey(for session: SessionState) -> String {
+            guard parentKeys[session.key] != nil else { return session.key }
             var key = session.key
             var visited = Set<String>()
             while let parent = parentKeys[key], visible.contains(parent) {
@@ -23,11 +24,16 @@ public struct SessionGroup: Identifiable, Sendable {
             return key
         }
         let members = Dictionary(grouping: sessions, by: rootKey)
-        let times = Dictionary(uniqueKeysWithValues: sessions.map {
-            ($0.key, ISO8601Date.parse($0.lastEventAt) ?? .distantPast)
-        })
-        func time(_ session: SessionState) -> Date { times[session.key] ?? .distantPast }
-        var groups = [SessionGroup]()
+        // Only grouped rows need last-event comparisons. Single idle rows sort by turn end.
+        var times: [String: Date] = [:]
+        func time(_ session: SessionState) -> Date {
+            if let date = times[session.key] { return date }
+            let date = ISO8601Date.parse(session.lastEventAt) ?? .distantPast
+            times[session.key] = date
+            return date
+        }
+        var groups: [SessionGroup] = []
+        groups.reserveCapacity(members.count)
         for root in sessions {
             guard let family = members[root.key] else { continue }
             let children = family.filter { $0.key != root.key }.sorted { time($0) > time($1) }
@@ -36,7 +42,14 @@ public struct SessionGroup: Identifiable, Sendable {
                 return time(a) > time(b)
             } ?? root
             let latest = family.max { time($0) < time($1) } ?? root
-            let sortTime = children.isEmpty ? root.turnEnd.flatMap { ISO8601Date.parse($0.timestamp) } ?? time(root) : time(latest)
+            let sortTime: Date
+            if activity.status != .idle {
+                sortTime = .distantPast
+            } else if children.isEmpty {
+                sortTime = root.turnEnd.flatMap { ISO8601Date.parse($0.timestamp) } ?? time(root)
+            } else {
+                sortTime = time(latest)
+            }
             groups.append(SessionGroup(root: root, children: children, activity: activity, latest: latest, sortTime: sortTime,
                                        isPinned: family.contains(where: \.isPinned),
                                        hasUnread: family.contains { $0.unreadApprovals?.isEmpty == false }))
