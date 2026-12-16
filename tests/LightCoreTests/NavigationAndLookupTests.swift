@@ -7,6 +7,8 @@ enum NavigationAndLookupTests {
     static let allTests: [(String, () throws -> Void)] = [
         ("Navigation.shellQuoteAndBuildResumeCommand", shellQuoteAndBuildResumeCommand),
         ("Navigation.antigravityFallsBackToApp", antigravityFallsBackToApp),
+        ("Navigation.codexUsesThreadWithoutDesktopLookup", codexUsesThreadWithoutDesktopLookup),
+        ("Navigation.forcedRefreshOverridesInFlightLookupAndPublishes", forcedRefreshOverridesInFlightLookupAndPublishes),
         ("RexNavigation.focusesLiveBlock", rexNavigationFocusesLiveBlock),
         ("RexNavigation.resolvesBlockOnlyTarget", resolvesBlockOnlyTarget),
         ("RexNavigation.reopensMissingBlockWithResumeCommand", rexNavigationReopensMissingBlockWithResumeCommand),
@@ -15,6 +17,7 @@ enum NavigationAndLookupTests {
         ("RexNavigation.codexThreadRouting", codexThreadRouting),
         ("SQLite.codexOriginatorAndGuardianDenial", nativeSQLiteCodexOriginatorAndGuardianDenial),
         ("AppPresence.probeAndMarkNotInstalled", appPresenceWatcherProbeAndMarkNotInstalled),
+        ("AppPresence.concurrentUpdatesPreserveAllMarks", appPresenceConcurrentUpdatesPreserveAllMarks),
     ]
 
     static func shellQuoteAndBuildResumeCommand() throws {
@@ -57,6 +60,180 @@ enum NavigationAndLookupTests {
             return ""
         })
         try expect(result.opened && !result.reopened)
+    }
+
+    static func codexUsesThreadWithoutDesktopLookup() throws {
+        let id = UUID().uuidString.lowercased()
+        let key = "codex::" + id
+        let lookup = DispatchSemaphore(value: 0)
+        let store = StateStore(findDesktopTarget: { _, _, _ in
+            lookup.signal()
+            return nil
+        })
+        store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id))
+        let resolved = DispatchSemaphore(value: 0)
+        Task.detached {
+            let target = await store.resolveSessionDestination(key: key, refresh: true)
+            if target == .codex(id: id) { resolved.signal() }
+        }
+        try expectEqual(resolved.wait(timeout: .now() + 3), .success)
+        try expectEqual(lookup.wait(timeout: .now()), .timedOut)
+    }
+
+    static func forcedRefreshOverridesInFlightLookupAndPublishes() throws {
+        let sessionId = UUID().uuidString.lowercased()
+        let key = "claude-code::" + sessionId
+        let firstTarget = JumpTarget.claudeDesktop(id: "local_" + sessionId)
+        let updatedTarget = JumpTarget.claudeDesktop(id: "local_" + UUID().uuidString.lowercased())
+
+        final class Control: @unchecked Sendable {
+            let lock = NSLock()
+            var claudeInstalled = false
+            var normalReturns: JumpTarget? = nil
+            var forcedReturns: JumpTarget? = nil
+            var blockForcedOnce = false
+            let normalEntered = DispatchSemaphore(value: 0)
+            let releaseNormal = DispatchSemaphore(value: 0)
+            let forcedEntered = DispatchSemaphore(value: 0)
+            let releaseForced = DispatchSemaphore(value: 0)
+            let joined = DispatchSemaphore(value: 0)
+            let completed = DispatchSemaphore(value: 0)
+            var forcedCalls = 0
+            var lastPublishedByKey: [String: JumpTargetKind?] = [:]
+        }
+        let ctrl = Control()
+
+        let rexSession = UUID().uuidString.lowercased()
+        let rexKey = "claude-code::" + rexSession
+        let store = StateStore(
+            findDesktopTarget: { _, _, refresh in
+                if !refresh {
+                    ctrl.lock.lock()
+                    let res = ctrl.normalReturns
+                    ctrl.lock.unlock()
+                    ctrl.normalEntered.signal()
+                    _ = ctrl.releaseNormal.wait(timeout: .now() + 3)
+                    return res
+                }
+                ctrl.lock.lock()
+                ctrl.forcedCalls += 1
+                let shouldBlock = ctrl.blockForcedOnce
+                ctrl.blockForcedOnce = false
+                let res = ctrl.forcedReturns
+                ctrl.lock.unlock()
+                if shouldBlock {
+                    ctrl.forcedEntered.signal()
+                    _ = ctrl.releaseForced.wait(timeout: .now() + 3)
+                }
+                return res
+            },
+            isDesktopInstalled: { app in
+                ctrl.lock.lock()
+                defer { ctrl.lock.unlock() }
+                if app == .claudeCode { return ctrl.claudeInstalled }
+                return true
+            },
+            onLookupJoined: { joinedKey in
+                if joinedKey == key { ctrl.joined.signal() }
+            },
+            onLookupCompleted: { completedKey in
+                if completedKey == rexKey { ctrl.completed.signal() }
+            }
+        )
+        store.onStateChanged = { snapshot in
+            ctrl.lock.lock()
+            for s in snapshot.sessions {
+                ctrl.lastPublishedByKey[s.key] = s.jumpTarget
+            }
+            ctrl.lock.unlock()
+        }
+
+        func drainPublished(key: String, expecting expected: JumpTargetKind?) throws {
+            let deadline = Date().addingTimeInterval(1)
+            while Date() < deadline {
+                ctrl.lock.lock()
+                let current = ctrl.lastPublishedByKey[key] ?? nil
+                ctrl.lock.unlock()
+                if current == expected { return }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            ctrl.lock.lock()
+            let actual = ctrl.lastPublishedByKey[key] ?? nil
+            ctrl.lock.unlock()
+            try expectEqual(actual, expected)
+        }
+
+        // 1) Claude initially uninstalled -> published jumpTarget is nil while normal lookup A is blocked.
+        store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: sessionId))
+        try expectEqual(ctrl.normalEntered.wait(timeout: .now() + 3), .success)
+        try expect(store.getState().sessions.first?.jumpTarget == nil)
+
+        // 2) Install state flips to installed and forced refresh B deterministically joins in-flight A.
+        ctrl.lock.lock()
+        ctrl.claudeInstalled = true
+        ctrl.forcedReturns = firstTarget
+        ctrl.lock.unlock()
+
+        let forcedDone = DispatchSemaphore(value: 0)
+        final class TargetBox: @unchecked Sendable { var value: JumpTarget? }
+        let resultBox = TargetBox()
+        Task.detached {
+            resultBox.value = await store.resolveSessionDestination(key: key, refresh: true)
+            forcedDone.signal()
+        }
+        try expectEqual(ctrl.joined.wait(timeout: .now() + 3), .success)
+        ctrl.releaseNormal.signal()
+
+        try expectEqual(forcedDone.wait(timeout: .now() + 3), .success)
+        try expectEqual(resultBox.value, firstTarget)
+        try expectEqual(ctrl.forcedCalls, 1)
+        try drainPublished(key: key, expecting: .claudeDesktop)
+
+        // 3) destinationGeneration bump while a forced lookup is in flight causes retry to pick up updated target.
+        // The first forced lookup captures nil BEFORE blocking; only a retry after the generation bump can see updatedTarget.
+        ctrl.lock.lock()
+        let forcedBeforeGen = ctrl.forcedCalls
+        ctrl.blockForcedOnce = true
+        ctrl.forcedReturns = nil
+        ctrl.lock.unlock()
+        let genDone = DispatchSemaphore(value: 0)
+        Task.detached {
+            resultBox.value = await store.resolveSessionDestination(key: key, refresh: true)
+            genDone.signal()
+        }
+        try expectEqual(ctrl.forcedEntered.wait(timeout: .now() + 3), .success)
+        ctrl.lock.lock()
+        ctrl.forcedReturns = updatedTarget
+        ctrl.lock.unlock()
+        store.refreshAllDestinations()
+        ctrl.releaseForced.signal()
+        try expectEqual(genDone.wait(timeout: .now() + 3), .success)
+        try expectEqual(resultBox.value, updatedTarget)
+        ctrl.lock.lock()
+        let forcedAfterGen = ctrl.forcedCalls
+        ctrl.lock.unlock()
+        try expect(forcedAfterGen >= forcedBeforeGen + 2)
+        try drainPublished(key: key, expecting: .claudeDesktop)
+
+        // 4) Terminal jump arriving mid-lookup wins even when the delayed normal lookup returns a desktop target.
+        ctrl.lock.lock()
+        ctrl.normalReturns = .claudeDesktop(id: "local_" + rexSession)
+        ctrl.lock.unlock()
+
+        store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: rexSession))
+        try expectEqual(ctrl.normalEntered.wait(timeout: .now() + 3), .success)
+        let blockId = "block:" + UUID().uuidString.lowercased()
+        store.ingest(RawIncomingEvent(
+            agent: .claudeCode,
+            type: .toolUse,
+            sessionId: rexSession,
+            terminal: TerminalPayload(kind: "rex", id: blockId),
+            terminalProvided: true
+        ))
+        ctrl.releaseNormal.signal()
+        try expectEqual(ctrl.completed.wait(timeout: .now() + 3), .success)
+        try expectEqual(store.getJumpTarget(key: rexKey), .rex(session: nil, id: blockId))
+        try drainPublished(key: rexKey, expecting: .rex)
     }
 
     static func rexNavigationFocusesLiveBlock() throws {
@@ -448,13 +625,239 @@ enum NavigationAndLookupTests {
         try expect(!watcher.getState().isInstalled(.codex))
         try expect(box.observed.count >= 2)
     }
+
+    static func appPresenceConcurrentUpdatesPreserveAllMarks() throws {
+        final class Control: @unchecked Sendable {
+            let lock = NSLock()
+            var blockProbe = false
+            var observed: [PresenceState] = []
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+        }
+        let ctrl = Control()
+        let watcher = PresenceWatcher(
+            probeBundleInstalled: { bundleID in
+                if bundleID == SwitchTarget.codex.bundleID {
+                    ctrl.lock.lock()
+                    let shouldBlock = ctrl.blockProbe
+                    ctrl.blockProbe = false
+                    ctrl.lock.unlock()
+                    if shouldBlock {
+                        ctrl.entered.signal()
+                        _ = ctrl.release.wait(timeout: .now() + 3)
+                    }
+                }
+                return true
+            },
+            onChange: { state in
+                ctrl.lock.lock()
+                ctrl.observed.append(state)
+                ctrl.lock.unlock()
+            }
+        )
+        watcher.start()
+
+        // Start a slow probe that returns true for all targets; while it is in flight, mark both Codex and Antigravity missing.
+        ctrl.lock.lock()
+        ctrl.blockProbe = true
+        ctrl.lock.unlock()
+
+        let probeDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            watcher.probeNow()
+            probeDone.signal()
+        }
+        try expectEqual(ctrl.entered.wait(timeout: .now() + 3), .success)
+
+        let marksGroup = DispatchGroup()
+        for target in [SwitchTarget.codex, SwitchTarget.antigravity] {
+            marksGroup.enter()
+            DispatchQueue.global().async {
+                watcher.markNotInstalled(target)
+                marksGroup.leave()
+            }
+        }
+        try expectEqual(marksGroup.wait(timeout: .now() + 3), .success)
+
+        ctrl.release.signal()
+        try expectEqual(probeDone.wait(timeout: .now() + 3), .success)
+
+        let finalState = watcher.getState()
+        try expect(!finalState.isInstalled(.codex))
+        try expect(!finalState.isInstalled(.antigravity))
+        try expect(finalState.isInstalled(.claudeCode))
+        try expectEqual(ctrl.observed.last, finalState)
+
+        // Re-entrant onChange calling markNotInstalled does not deadlock and delivers monotonic snapshots.
+        final class ReentrantBox: @unchecked Sendable {
+            let lock = NSLock()
+            var watcher: PresenceWatcher?
+            var triggered = false
+            var observed: [PresenceState] = []
+        }
+        let reBox = ReentrantBox()
+        let reWatcher = PresenceWatcher(
+            probeBundleInstalled: { _ in true },
+            onChange: { state in
+                reBox.lock.lock()
+                reBox.observed.append(state)
+                let shouldTrigger = !reBox.triggered && !state.isInstalled(.codex)
+                if shouldTrigger { reBox.triggered = true }
+                let w = reBox.watcher
+                reBox.lock.unlock()
+                if shouldTrigger {
+                    w?.markNotInstalled(.antigravity)
+                }
+            }
+        )
+        reBox.watcher = reWatcher
+        reWatcher.start()
+        reWatcher.markNotInstalled(.codex)
+        try expect(!reWatcher.getState().isInstalled(.codex))
+        try expect(!reWatcher.getState().isInstalled(.antigravity))
+        try expectEqual(reBox.observed.last, reWatcher.getState())
+
+        // Stale probe cannot overwrite a newer probe or commit after stop -> start.
+        final class ProbeRace: @unchecked Sendable {
+            let lock = NSLock()
+            var blockFirst = false
+            var claudeInstalled = true
+            let firstEntered = DispatchSemaphore(value: 0)
+            let releaseFirst = DispatchSemaphore(value: 0)
+        }
+        let race = ProbeRace()
+        let seqWatcher = PresenceWatcher(
+            probeBundleInstalled: { bundleID in
+                if bundleID == SwitchTarget.claudeCode.bundleID {
+                    race.lock.lock()
+                    let shouldBlock = race.blockFirst
+                    race.blockFirst = false
+                    let installed = race.claudeInstalled
+                    race.lock.unlock()
+                    if shouldBlock {
+                        race.firstEntered.signal()
+                        _ = race.releaseFirst.wait(timeout: .now() + 3)
+                        return true // stale result saying claude is still installed
+                    }
+                    return installed
+                }
+                return true
+            },
+            onChange: { _ in }
+        )
+        seqWatcher.start() // initial probe runs & blocks? No, wait: set blockFirst = false for start!
+        // Reset cleanly: first call happened in start(), test overlapping probes now.
+        race.lock.lock()
+        race.blockFirst = true
+        race.claudeInstalled = false
+        race.lock.unlock()
+
+        let staleDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            seqWatcher.probeNow()
+            staleDone.signal()
+        }
+        try expectEqual(race.firstEntered.wait(timeout: .now() + 3), .success)
+
+        // Newer probe runs and commits claudeCode = false.
+        seqWatcher.probeNow()
+        try expect(!seqWatcher.getState().isInstalled(.claudeCode))
+
+        // Release stale probe returning claudeCode = true -> must be ignored.
+        race.releaseFirst.signal()
+        try expectEqual(staleDone.wait(timeout: .now() + 3), .success)
+        try expect(!seqWatcher.getState().isInstalled(.claudeCode))
+
+        // Pre-stop probe returning stale state after stop -> start must also be ignored.
+        race.lock.lock()
+        race.blockFirst = true
+        race.claudeInstalled = false
+        race.lock.unlock()
+        let preStopDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            seqWatcher.probeNow()
+            preStopDone.signal()
+        }
+        try expectEqual(race.firstEntered.wait(timeout: .now() + 3), .success)
+        seqWatcher.stop()
+        seqWatcher.start()
+        race.releaseFirst.signal()
+        try expectEqual(preStopDone.wait(timeout: .now() + 3), .success)
+        try expect(!seqWatcher.getState().isInstalled(.claudeCode))
+    }
 }
 
 enum LightHookCLITests {
     static let allTests: [(String, () throws -> Void)] = [
         ("LightHook.claudeAndAntigravityEndToEnd", claudeAndAntigravityEndToEnd),
         ("LightHook.antigravityRepliesWhenPeerDisconnects", antigravityRepliesWhenPeerDisconnects),
+        ("LightHook.ignoresCodexBackgroundTurns", ignoresCodexBackgroundTurns),
     ]
+
+    static func ignoresCodexBackgroundTurns() throws {
+        let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        let executable = execDir.appendingPathComponent("light-hook")
+        try expect(FileManager.default.isExecutableFile(atPath: executable.path))
+
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("light-codex-hooks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        let store = StateStore()
+        let ready = DispatchSemaphore(value: 0)
+        let server = LocalHTTPServer(store: store, port: 0, onState: { state in
+            if case .listening = state { ready.signal() }
+        })
+        server.start()
+        defer { server.stop() }
+        try expectEqual(ready.wait(timeout: .now() + 5), .success)
+
+        var env = ProcessInfo.processInfo.environment
+        env["LIGHT_PORT"] = String(server.boundPort)
+        env["TMPDIR"] = temp.path
+
+        func send(_ event: String, sessionId: String, fields: [String: Any] = [:]) throws {
+            var payload = fields
+            payload["session_id"] = sessionId
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = ["codex", event]
+            process.environment = env
+            let input = Pipe()
+            process.standardInput = input
+            try process.run()
+            try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+            try input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            try expectEqual(process.terminationStatus, 0)
+        }
+
+        let prediction = """
+        Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, worded the way they write to you: a short, direct request of at most 20 words.
+        """
+        let branchName = """
+        Generate a short git branch name that summarizes the coding task described below.
+        Output ONLY the branch name on a single line, nothing else.
+
+        User request:
+        Add keyboard navigation.
+        """
+        let builtInSuggestion = "This is an app-generated request for a suggested next user message. The user did not write this message."
+        for (prompt, endEvent) in [(prediction, "Interrupt"), (branchName, "Stop"), (builtInSuggestion, "Stop")] {
+            let id = UUID().uuidString.lowercased()
+            try send("UserPromptSubmit", sessionId: id, fields: ["prompt": prompt, "transcript_path": NSNull()])
+            try expect(store.getState().sessions.isEmpty, "Background prompt appeared in the session list")
+            try send("PreToolUse", sessionId: id, fields: ["tool_name": "Bash"])
+            try send(endEvent, sessionId: id)
+            try expect(store.getState().sessions.isEmpty, "A follow-up event created an orphan session")
+        }
+
+        let persisted = UUID().uuidString.lowercased()
+        try send("UserPromptSubmit", sessionId: persisted, fields: ["prompt": branchName, "transcript_path": "/tmp/rollout.jsonl"])
+        let normal = UUID().uuidString.lowercased()
+        try send("UserPromptSubmit", sessionId: normal, fields: ["prompt": "Generate a short git branch name for this change."])
+        try expectEqual(Set(store.getState().sessions.map(\.key)), ["codex::\(persisted)", "codex::\(normal)"])
+    }
 
     static func claudeAndAntigravityEndToEnd() throws {
         let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()

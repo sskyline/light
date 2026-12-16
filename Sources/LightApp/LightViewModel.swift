@@ -86,7 +86,7 @@ final class LightViewModel: ObservableObject {
                 let target = DesktopDestinationLookup.lookup(agent: agent, id: id, refresh: refresh, codexDatabase: database, claudeLookup: claudeLookup)
                 return presence.getState().isInstalled(agent: agent) ? target : nil
             },
-            isDesktopInstalled: { presence.getState().isInstalled(agent: $0) }
+            isDesktopInstalled: { presence.getState().isInstalled($0) }
         )
         self.store.onStateChanged = { [weak self] snapshot in
             Task { @MainActor [weak self] in
