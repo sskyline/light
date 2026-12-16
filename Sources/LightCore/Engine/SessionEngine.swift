@@ -7,7 +7,7 @@ enum SessionInput: Sendable {
     case adopt(child: String, parentID: String, name: String?)
     case ignore(String)
     case denial(thread: String, turn: String?, reason: String?)
-    case acknowledge(key: String, approvalID: Int?)
+    case acknowledge(key: String, approvalIDs: Set<Int>?)
     case clearEvents
     case remove(String)
     case pin(key: String, pinned: Bool)
@@ -62,9 +62,15 @@ struct SessionEngine: Sendable {
             remove(key, changes: &changes)
         case let .denial(thread, turn, reason):
             recordDenial(thread: thread, turn: turn, reason: reason, at: now, changes: &changes)
-        case let .acknowledge(key, id):
+        case let .acknowledge(key, ids):
             guard var session = sessions[key], !session.unread.isEmpty else { break }
-            session.unread.removeAll { id == nil || $0.approvalId == id }
+            if let ids {
+                let count = session.unread.count
+                session.unread.removeAll { $0.approvalId.map(ids.contains) == true }
+                guard count != session.unread.count else { break }
+            } else {
+                session.unread.removeAll()
+            }
             session.scheduleGC(at: now.uptime, timeouts: timeouts)
             put(session, changes: &changes)
         case .clearEvents:

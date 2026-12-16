@@ -35,7 +35,7 @@ enum SessionEngineTests {
         _ = engine.reduce(.deadline(key), at: time(244))
         try expectEqual(engine.sessions[key]?.status, .idle)
         try expect(engine.sessions[key]?.nextDeadline == nil)
-        _ = engine.reduce(.acknowledge(key: key, approvalID: nil), at: time(300))
+        _ = engine.reduce(.acknowledge(key: key, approvalIDs: nil), at: time(300))
         _ = engine.reduce(.deadline(key), at: time(3900))
         try expect(engine.sessions.isEmpty)
     }

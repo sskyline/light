@@ -17,15 +17,14 @@ final class LightViewModel: ObservableObject {
     @Published var isDraggingCapsule: Bool = false
     @Published var now: Date = Date()
     @Published var showIdleSessions: Bool = true
-    @Published var openingSessionKey: String?
-    @Published var jumpErrorByKey: [String: OpenSessionResponse] = [:]
 
     let runtime: AppRuntime
     let diagnostics: DiagnosticsModel
     var store: StateStore { runtime.store }
     var environment: [String: String] { runtime.configuration.environment }
     private var tickTimer: Timer?
-    private var openInFlight: Set<String> = []
+    let opening: SessionOpening
+    private var panelRevision = 0
 
     var onPanelOpenChanged: ((Bool) -> Void)?
     var onPanelContentChanged: (() -> Void)?
@@ -33,6 +32,7 @@ final class LightViewModel: ObservableObject {
     init(runtime: AppRuntime) {
         self.runtime = runtime
         self.diagnostics = DiagnosticsModel(runtime: runtime)
+        opening = SessionOpening(runtime: runtime, diagnostics: diagnostics)
         serviceStatus = runtime.status
         runtime.onSnapshot = { [weak self] in self?.receive($0) }
         runtime.onPresence = { [weak self] in self?.presence = $0 }
@@ -56,8 +56,7 @@ final class LightViewModel: ObservableObject {
         pinWarning = snapshot.pinWarning
         list = SessionList(snapshot)
         sessionGroups = list.groups
-        let keys = Set(sessions.map(\.key))
-        jumpErrorByKey = jumpErrorByKey.filter { keys.contains($0.key) }
+        opening.discardStaleRequests()
         syncTickTimer()
         if isPanelOpen { onPanelContentChanged?() }
     }
@@ -116,6 +115,7 @@ final class LightViewModel: ObservableObject {
     }
 
     func openPanel() {
+        panelRevision &+= 1
         showingDiagnostics = false
         let wasOpen = isPanelOpen
         isPanelOpen = true
@@ -131,6 +131,7 @@ final class LightViewModel: ObservableObject {
     }
 
     func openDiagnostics() {
+        panelRevision &+= 1
         showingDiagnostics = true
         store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
         diagnostics.refresh()
@@ -169,7 +170,6 @@ final class LightViewModel: ObservableObject {
     func removeSession(_ key: String) {
         guard !isReadOnly else { return }
         store.removeSession(key: key)
-        jumpErrorByKey.removeValue(forKey: key)
     }
 
     func togglePin(_ session: SessionState) {
@@ -196,73 +196,10 @@ final class LightViewModel: ObservableObject {
     }
 
     func openSession(_ session: SessionState, allowUnverifiedRestore: Bool = false) {
-        let key = session.key
-        guard !openInFlight.contains(key),
-              !allowUnverifiedRestore || jumpErrorByKey[key]?.canResumeInNewTab == true else { return }
-        openInFlight.insert(key)
-        openingSessionKey = key
-        jumpErrorByKey.removeValue(forKey: key)
-
-        let storeRef = self.store
-        let presenceRef = runtime.presence
-        let childEnvironment = environment
-        let claudeConfigDir = runtime.configuration.paths.claudeDir
-
-        Task.detached { [weak self] in
-            let target = await storeRef.resolveSessionDestination(key: key, refresh: true)
-            let resume = storeRef.getResumeContext(key: key)
-            let resultResponse: OpenSessionResponse
-            let failedTargetName: String
-
-            if let target {
-                failedTargetName = target.kind.rawValue
-                do {
-                    let result = try SessionNavigation.openOrReopenJumpTarget(
-                        target,
-                        resume: resume,
-                        exec: { try ProcessRunner.run(executable: $0, args: $1, timeout: $2, environment: childEnvironment) },
-                        claudeConfigDir: claudeConfigDir,
-                        allowUnverifiedRestore: allowUnverifiedRestore,
-                        onTargetUpdated: { updated in
-                            storeRef.updateJumpTarget(key: key, jump: updated)
-                        }
-                    )
-                    if result.opened {
-                        resultResponse = OpenSessionResponse(opened: true)
-                    } else {
-                        resultResponse = OpenSessionResponse(opened: false, message: "系统未能打开目标。")
-                    }
-                } catch {
-                    let msg = error.localizedDescription
-                    if let app = target.kind.desktopApp,
-                       msg.range(of: "Unable to find application", options: .caseInsensitive) != nil {
-                        presenceRef.markNotInstalled(app)
-                    }
-                    resultResponse = OpenSessionResponse(opened: false, message: msg, canResumeInNewTab: error is RexSessionLocationUnknown)
-                }
-            } else {
-                failedTargetName = "会话"
-                resultResponse = OpenSessionResponse(opened: false, message: "找不到这条会话的跳转目标。")
-            }
-
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.openInFlight.remove(key)
-                if self.openingSessionKey == key { self.openingSessionKey = nil }
-                if resultResponse.opened {
-                    self.acknowledgeAllApprovals(sessionKey: key)
-                    self.closePanel()
-                } else {
-                    let msg = resultResponse.message ?? "打开失败，请检查应用、分屏或系统自动化权限。"
-                    self.jumpErrorByKey[key] = resultResponse
-                    self.diagnostics.recordFailure(JumpFailureRecord(
-                        at: ISO8601Date.formatZhDateTime(),
-                        target: failedTargetName,
-                        reason: msg
-                    ))
-                    self.onPanelContentChanged?()
-                }
-            }
+        let revision = panelRevision
+        opening.open(session, restore: allowUnverifiedRestore) { [weak self] in
+            guard let self, self.panelRevision == revision else { return }
+            self.closePanel()
         }
     }
 

@@ -4,7 +4,11 @@ public final class ClaudeDesktopLookup: @unchecked Sendable {
     private let appSupport: String
     private let lock = NSLock()
     private var cachedIndex: [String: String?]?
-    private var expiresAt: Date = .distantPast
+    private var expiresAt: TimeInterval = 0
+    private var lastForcedScan: TimeInterval = 0
+    private var scanCount = 0
+
+    var scans: Int { lock.withLock { scanCount } }
 
     public init(appSupport: String = (FileManager.default.homeDirectoryForCurrentUser.path as NSString).appendingPathComponent("Library/Application Support")) {
         self.appSupport = appSupport
@@ -12,25 +16,19 @@ public final class ClaudeDesktopLookup: @unchecked Sendable {
 
     public func findLocalSessionId(cliId: String, refresh: Bool = false) -> String? {
         guard Validation.isSessionUUID(cliId) else { return nil }
-        let now = Date()
-        lock.lock()
-        let needRebuild = refresh || cachedIndex == nil || now >= expiresAt
-        lock.unlock()
-
-        let index: [String: String?]
-        if needRebuild {
-            let built = buildIndex()
-            lock.lock()
-            cachedIndex = built
-            expiresAt = Date().addingTimeInterval(5)
-            lock.unlock()
-            index = built
-        } else {
-            lock.lock()
-            index = cachedIndex ?? [:]
-            lock.unlock()
+        let requested = ProcessInfo.processInfo.systemUptime
+        // Only the desktop lookup workers take this lock. A newer scan can never be
+        // overwritten by an older one, and callers arriving during a refresh share it.
+        return lock.withLock {
+            if cachedIndex == nil || requested >= expiresAt || (refresh && requested > lastForcedScan) {
+                cachedIndex = buildIndex()
+                scanCount += 1
+                let completed = ProcessInfo.processInfo.systemUptime
+                expiresAt = completed + 5
+                if refresh { lastForcedScan = completed }
+            }
+            return cachedIndex?[cliId.lowercased()] ?? nil
         }
-        return index[cliId.lowercased()] ?? nil
     }
 
     private func buildIndex() -> [String: String?] {

@@ -141,8 +141,21 @@ public final class StateStore: @unchecked Sendable {
         send(.denial(thread: thread, turn: turn, reason: reason))
     }
 
-    public func acknowledgeApproval(key: String, id: Int) { send(.acknowledge(key: key, approvalID: id)) }
-    public func acknowledgeAllApprovals(key: String) { send(.acknowledge(key: key, approvalID: nil)) }
+    public func acknowledgeApproval(key: String, id: Int) { send(.acknowledge(key: key, approvalIDs: [id])) }
+    /// A slow jump may complete after a new denial. Confirm only what was visible on click.
+    public func finishNavigation(_ request: NavigationRequest, acknowledge: Bool) -> Bool {
+        queue.sync {
+            guard destinations.entries[request.key]?.token == request.token else { return false }
+            if acknowledge && !request.approvalIDs.isEmpty {
+                let input = SessionInput.acknowledge(key: request.key, approvalIDs: request.approvalIDs)
+                let changes = engine.reduce(input, at: Self.now())
+                apply(changes)
+            }
+            return true
+        }
+    }
+
+    public func acknowledgeAllApprovals(key: String) { send(.acknowledge(key: key, approvalIDs: nil)) }
 
     @discardableResult
     public func setPinned(key: String, pinned: Bool) -> Bool {
@@ -258,9 +271,7 @@ public final class StateStore: @unchecked Sendable {
     public func configurePersistence(pinnedFilePath: String, mode: PersistenceMode) {
         queue.sync {
             let loaded = pins.attach(path: pinnedFilePath, mode: mode)
-            for (key, target) in loaded.targets where destinations.entries[key]?.reported == nil {
-                destinations.entries[key] = .init(reported: target)
-            }
+            for (key, target) in loaded.targets { destinations.restore(target, for: key) }
             let changes = engine.restore(loaded.records)
             if changes.changed { apply(changes) } else { publish(immediate: true) }
         }
@@ -273,7 +284,7 @@ public final class StateStore: @unchecked Sendable {
     private func snapshotPins(from source: SessionEngine) -> [SessionPin] {
         source.order.compactMap { key in
             guard let session = source.sessions[key], session.isPinned else { return nil }
-            return SessionPin(session, jump: destinations.entries[key]?.reported)
+            return SessionPin(session, jump: destinations.entries[key]?.host?.target)
         }
     }
 

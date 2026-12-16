@@ -482,7 +482,7 @@ private struct SessionRowView: View {
                     // title and time labels line up with rows that have one.
                     ZStack {
                         if let jumpLabel {
-                            let opening = vm.openingSessionKey == session.key
+                            let opening = vm.opening.isOpening(session.key)
                             Button {
                                 vm.openSession(session)
                             } label: {
@@ -503,7 +503,7 @@ private struct SessionRowView: View {
                 hovered = inside
             }
 
-            if let failure = vm.jumpErrorByKey[session.key], let message = failure.message {
+            if let failure = vm.opening.failure(session.key), let message = failure.message {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(message)
                     if failure.canResumeInNewTab && jumpTarget == .rex {

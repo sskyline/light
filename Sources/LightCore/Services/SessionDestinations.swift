@@ -11,7 +11,8 @@ struct SessionDestinations {
     }
 
     struct Entry {
-        var reported: JumpTarget?
+        let token = UUID()
+        var host: SessionHost?
         var discovered: JumpTarget?
         var nextCheck = Date.distantPast
         var request: Request?
@@ -23,16 +24,22 @@ struct SessionDestinations {
     var entries: [String: Entry] = [:]
 
     mutating func observe(_ source: SessionChanges.HostUpdate, identity: SessionIdentity) -> Bool {
-        let old = entries[identity.key]?.reported
+        let old = entries[identity.key]?.host
         guard !source.preserveExisting || old == nil else { return false }
-        var target = SessionNavigation.resolveJumpTarget(agent: identity.agent, sessionUUID: nil, terminal: source.terminal)
-        // Hooks may know a Rex block before learning its workspace.
-        if case .rex(nil, let id) = target, case .rex(let owner?, let previous) = old, id == previous {
-            target = .rex(session: owner, id: id)
-        }
-        guard target != old else { return false }
-        entries[identity.key] = Entry(reported: target)
+        let host = SessionHost(source.terminal)?.preservingOwner(from: old)
+        guard host != old else { return false }
+        entries[identity.key] = Entry(host: host)
         return true
+    }
+
+    mutating func restore(_ target: JumpTarget, for key: String) {
+        guard entries[key]?.host == nil else { return }
+        if let host = SessionHost(target: target) {
+            entries[key] = Entry(host: host)
+        } else if case .claudeDesktop = target {
+            // Older builds persisted a derived desktop ID. Refresh it before use.
+            entries[key] = Entry(discovered: target)
+        }
     }
 
     /// A provider's native desktop link is a fallback, not evidence of the user's current host.
@@ -45,14 +52,14 @@ struct SessionDestinations {
         case .antigravity: fallback = .antigravityApp
         default: fallback = nil
         }
-        let target = entry?.reported ?? entry?.discovered ?? fallback
+        let target = entry?.host?.target ?? entry?.discovered ?? fallback
         if let app = target?.kind.desktopApp, installed?(app) == false { return nil }
         return target
     }
 
     func canDiscover(_ session: SessionRecord) -> Bool {
         finder != nil && session.identity.agent == .claudeCode && session.identity.metadataID != nil
-            && entries[session.key]?.reported == nil
+            && entries[session.key]?.host == nil
     }
 
     func shouldDiscover(_ session: SessionRecord) -> Bool {
@@ -72,8 +79,11 @@ extension StateStore {
 
     public func updateJumpTarget(key: String, jump: JumpTarget) {
         queue.sync {
-            guard let session = engine.sessions[key] else { return }
-            destinations.entries[key] = .init(reported: jump)
+            guard let session = engine.sessions[key],
+                  let jump = SessionNavigation.validatePersistedJump(agent: session.identity.agent, target: jump) else { return }
+            if case .codex(let id) = jump, id != session.identity.metadataID { return }
+            destinations.entries[key] = nil
+            destinations.restore(jump, for: key)
             if session.isPinned { schedulePinSave() }
             publish(immediate: true)
         }
