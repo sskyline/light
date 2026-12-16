@@ -13,10 +13,14 @@ struct LightMain {
             runCLICheckHooks()
             return
         }
+        // The default packaged-app check must never enter AppKit's window lifecycle.
+        if args.contains("--smoke-test") {
+            SmokeTest.runHeadless()
+        }
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let delegate = AppDelegate()
+        let delegate = AppDelegate(smokeUI: args.contains("--smoke-ui"))
         app.delegate = delegate
         withExtendedLifetime(delegate) {
             app.run()

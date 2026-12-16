@@ -3,19 +3,6 @@ import LightCore
 import SwiftUI
 
 extension FloatingWindows {
-    func installSmokeReporter() {
-        let runtime = vm.runtime
-        let original = runtime.onStatus
-        runtime.onStatus = { [weak runtime] status in
-            original?(status)
-            if let port = runtime?.listeningPort {
-                FileHandle.standardOutput.write(Data("LIGHT_TEST_PORT=\(port)\n".utf8))
-            } else if status.readOnly {
-                FileHandle.standardOutput.write(Data("LIGHT_TEST_READ_ONLY=1\n".utf8))
-            }
-        }
-    }
-
     /// Optional snapshots of our isolated test windows. Never capture the user's desktop.
     private func capture(_ name: String, in panel: NSWindow) {
         let configuration = vm.runtime.configuration

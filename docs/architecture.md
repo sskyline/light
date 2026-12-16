@@ -66,6 +66,8 @@ Light 有两个可执行程序。菜单栏应用 `Light` 常驻运行，保存�
 
 在项目根目录运行 `make test`。测试使用独立的可执行程序。编译后可按名称前缀单独运行，例如 `.build/debug/LightTests Runtime. Stress. Navigation.`。
 
-`make smoke` 会打包并启动实际窗口，检查拖动、展开、同名会话、固定、子代理、只读实例和内置 Hook。测试使用临时目录、随机端口、独立剪贴板和模拟登录项。设置 `LIGHT_TEST_ARTIFACTS="$PWD/release/preview" make smoke` 可保留测试窗口截图。
+`make smoke` 和 `./scripts/smoke.sh` 默认使用后台模式。打包后的 `Light --smoke-test` 直接启动 `AppRuntime`，使用临时目录和随机端口，检查只读实例、本地接口和内置 Hook。两个实例都跳过 `NSApplication`，不会创建胶囊、菜单栏图标或发送鼠标事件。
+
+仅在需要验证实际窗口时运行 `make smoke-ui`（`./scripts/smoke.sh --ui`）。它使用 `Light --smoke-ui`，会把测试胶囊置顶并切换面板，可能抢占焦点。测试覆盖拖动、展开、同名会话、长列表定位、固定和子代理，使用独立剪贴板和模拟登录项。第二个实例仍在后台运行。用 `LIGHT_TEST_ARTIFACTS="$PWD/release/preview" make smoke-ui` 可保留测试窗口截图。
 
 `make benchmark` 用 Release 优化运行模拟数据，分别测量 40 个会话的 10 万条工具事件、500 行列表构建、5,000 条标题索引中的 20 次未命中。后两项报告中位数。首次读取指重新创建索引对象，系统文件缓存可能仍在。测量不包含网络传输和窗口绘制。

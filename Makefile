@@ -1,4 +1,4 @@
-.PHONY: build debug run test smoke benchmark clean
+.PHONY: build debug run test smoke smoke-ui benchmark clean
 
 build:
 	./scripts/build.sh release
@@ -15,8 +15,11 @@ test:
 benchmark:
 	swift run --scratch-path .build/benchmarks -c release -Xswiftc -enable-testing LightTests --benchmark
 
-smoke: build
+smoke:
 	./scripts/smoke.sh
+
+smoke-ui:
+	./scripts/smoke.sh --ui
 
 clean:
 	rm -rf .build release/macos/Light.app
