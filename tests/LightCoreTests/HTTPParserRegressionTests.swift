@@ -9,10 +9,36 @@ enum HTTPParserRegressionTests {
         ("HTTPServer.rejectsInvalidFraming", rejectsInvalidFraming),
         ("HTTPServer.singleListenerAndPreparation", singleListenerAndPreparation),
         ("HTTPServer.failureAfterReady", failureAfterReady),
+        ("HTTPServer.closesAbandonedRequests", closesAbandonedRequests),
     ]
 
     private static func request(headers: String = "", body: String = "") -> Data {
         Data(("POST /event?source=hook HTTP/1.1\r\nHost: localhost\r\n" + headers + "\r\n" + body).utf8)
+    }
+
+    private static func closesAbandonedRequests() throws {
+        let store = StateStore()
+        let ready = DispatchSemaphore(value: 0)
+        let server = LocalHTTPServer(store: store, port: 0, requestTimeout: 0.15, onState: { state in
+            if case .listening = state { ready.signal() }
+        })
+        server.start()
+        defer { server.stop() }
+        try expectEqual(ready.wait(timeout: .now() + 3), .success)
+        let client = NWConnection(host: .ipv4(.loopback), port: try require(NWEndpoint.Port(rawValue: server.boundPort)), using: .tcp)
+        defer { client.cancel() }
+        let disconnected = DispatchSemaphore(value: 0)
+        let sent = DispatchSemaphore(value: 0)
+        client.start(queue: DispatchQueue(label: "com.light.test-http-timeout"))
+        client.send(content: request(headers: "Content-Length: 42\r\n", body: "{"), completion: .contentProcessed { error in
+            if error == nil { sent.signal() }
+        })
+        client.receive(minimumIncompleteLength: 1, maximumLength: 256) { _, _, complete, error in
+            if complete || error != nil { disconnected.signal() }
+        }
+        try expectEqual(sent.wait(timeout: .now() + 2), .success)
+        try expectEqual(disconnected.wait(timeout: .now() + 3), .success)
+        try expect(server.isListening && store.getState().sessions.isEmpty)
     }
 
     private static func fixedLengthAndQuery() throws {

@@ -45,7 +45,7 @@ enum SessionEngineTests {
     private static func singleTimerReschedulesBursts() throws {
         let queue = DispatchQueue(label: "com.light.test-deadlines")
         try queue.sync {
-            let driver = SessionDeadlines(queue: queue, onWake: {})
+            let driver = DeadlineScheduler<String>(queue: queue, onWake: {})
             let future = ProcessInfo.processInfo.systemUptime + 1000
             for i in 0..<10_000 { driver.set(future + Double(i), for: "one") }
             try expectEqual(driver.count, 1)

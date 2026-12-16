@@ -13,10 +13,14 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
     private let api: LocalEventAPI
     private let requestedPort: UInt16
+    private let requestTimeout: TimeInterval
     private let prepareForRequests: (@Sendable () throws -> Void)?
     private let onState: (@Sendable (ListenerState) -> Void)?
 
     private let queue = DispatchQueue(label: "com.light.http-server")
+    private lazy var deadlines = DeadlineScheduler<ObjectIdentifier>(queue: queue) { [weak self] in
+        self?.closeExpiredConnections()
+    }
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var _boundPort: UInt16 = 0
@@ -33,6 +37,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
     public init(
         store: StateStore,
         port: UInt16 = LocalHTTPServer.defaultPort,
+        requestTimeout: TimeInterval = 5,
         prepareForRequests: (@Sendable () throws -> Void)? = nil,
         onCodexHook: (@Sendable (String?, String?, EventType) -> Void)? = nil,
         onReceived: (@Sendable (AgentId) -> Void)? = nil,
@@ -40,6 +45,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
     ) {
         self.api = LocalEventAPI(store: store, onCodexHook: onCodexHook, onReceived: onReceived)
         self.requestedPort = port
+        self.requestTimeout = requestTimeout.isFinite && requestTimeout > 0 ? requestTimeout : 5
         self.prepareForRequests = prepareForRequests
         self.onState = onState
     }
@@ -65,6 +71,13 @@ public final class LocalHTTPServer: @unchecked Sendable {
         listener = nil
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
+        deadlines.clear()
+    }
+
+    private func closeExpiredConnections() {
+        for id in deadlines.due(at: ProcessInfo.processInfo.systemUptime) {
+            connections.removeValue(forKey: id)?.cancel()
+        }
     }
 
     private func startLocked(makeListener: (NWParameters) throws -> NWListener) {
@@ -128,10 +141,12 @@ public final class LocalHTTPServer: @unchecked Sendable {
 
     private func handleConnection(_ connection: NWConnection) {
         let id = ObjectIdentifier(connection)
+        deadlines.set(ProcessInfo.processInfo.systemUptime + requestTimeout, for: id)
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             switch state {
             case .failed, .cancelled:
                 if let self, let connection, self.connections[id] === connection {
+                    self.deadlines.set(nil, for: id)
                     self.connections.removeValue(forKey: id)
                     connection.cancel()
                 }

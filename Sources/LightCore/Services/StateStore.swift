@@ -26,7 +26,7 @@ public final class StateStore: @unchecked Sendable {
     let lookupQueue = DispatchQueue(label: "com.light.desktop-lookup", attributes: .concurrent)
     private(set) var engine: SessionEngine
     var destinations: SessionDestinations
-    private lazy var deadlines = SessionDeadlines(queue: queue) { [weak self] in self?.expireDeadlines() }
+    private lazy var deadlines = DeadlineScheduler<String>(queue: queue) { [weak self] in self?.expireDeadlines() }
     private var pendingPublish: DispatchWorkItem?
     private var lastPublishedAt: TimeInterval?
     private var delivering = false

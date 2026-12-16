@@ -1,10 +1,10 @@
 import Foundation
 
-/// StateStore owns this on its serial queue. Keep one entry per session and one dispatch timer
-/// for the whole store. A frequent tool update replaces a number, never a queued closure.
-final class SessionDeadlines {
+/// Confined to the owner's serial queue. One recyclable dispatch timer covers all keys.
+/// Frequent changes replace a number instead of retaining a new queued closure.
+final class DeadlineScheduler<Key: Hashable> {
     private let timer: DispatchSourceTimer
-    private var deadlines: [String: TimeInterval] = [:]
+    private var deadlines: [Key: TimeInterval] = [:]
     private(set) var wakeTime: TimeInterval?
     var count: Int { deadlines.count }
 
@@ -16,20 +16,25 @@ final class SessionDeadlines {
 
     deinit { timer.cancel() }
 
-    func set(_ deadline: TimeInterval?, for key: String) {
+    func set(_ deadline: TimeInterval?, for key: Key) {
         if let deadline, deadline.isFinite {
             deadlines[key] = deadline
             // Leave an earlier wake in place when activity postpones an expiry.
             // At that wake due(at:) will recheck the actual deadline.
-            if wakeTime == nil || deadline < (wakeTime ?? .infinity) { arm(deadline) }
+            if deadline < (wakeTime ?? .infinity) { arm(deadline) }
         } else {
             deadlines.removeValue(forKey: key)
             if deadlines.isEmpty && wakeTime != nil { arm(nil) }
         }
     }
 
-    func due(at uptime: TimeInterval) -> [String] {
-        var due: [String] = []
+    func clear() {
+        deadlines.removeAll()
+        arm(nil)
+    }
+
+    func due(at uptime: TimeInterval) -> [Key] {
+        var due: [Key] = []
         var next: TimeInterval?
         for (key, deadline) in deadlines {
             if deadline <= uptime { due.append(key) }
