@@ -14,7 +14,7 @@ extension SessionEngine {
         guard !ignored.contains(identity.key) else { return }
         if let route = routeChild(identity, raw: raw, at: now, changes: &changes) {
             guard !ignored.contains(route.parent.key) else { return }
-            ingestChild(route, raw: raw, event: event, at: now, changes: &changes)
+            ingestChild(route, source: identity, raw: raw, event: event, at: now, changes: &changes)
             return
         }
 
@@ -22,6 +22,8 @@ extension SessionEngine {
         var session = previous ?? SessionRecord(identity: identity, lastEventAt: timestamp)
         let internalPrompt = raw.isContinuation
         let startsTurn = event.type == .userPrompt && !internalPrompt
+        // A retried Hook must not reopen a finished turn or clear its outstanding alerts.
+        if startsTurn, session.lastPrompt == event.message, session.turn.identity.repeatsStart(raw.turnId) { return }
         if event.type == .sessionStart { session.turn = SessionTurn() }
         guard session.turn.identity.accept(raw.turnId, starting: startsTurn) else { return }
         // Some Codex children emit tool events under a finished parent. Only a prompt restarts it.
@@ -57,7 +59,6 @@ extension SessionEngine {
         if event.type != .approvalRequest && !internalPrompt { session.record(event) }
         changes.event = event
 
-        session.ended = false
         session.lastEventAt = timestamp
         session.applyMainEvent(event, continuation: internalPrompt, at: now.uptime, timeouts: timeouts)
         session.scheduleGC(at: now.uptime, timeouts: timeouts)
@@ -105,13 +106,13 @@ private extension RawIncomingEvent {
 
 private extension SessionRecord {
     mutating func endSession() {
-        turn = SessionTurn(end: turn.end)
+        turn.identity.close()
+        turn = SessionTurn(identity: turn.identity, end: turn.end)
         children.removeAll()
         clearAlerts()
         activityDeadline = nil
         doneDeadline = nil
         gcDeadline = nil
-        ended = true
     }
 
     mutating func applyMainEvent(_ event: LightEvent, continuation: Bool, at now: TimeInterval, timeouts: SessionTimeouts) {

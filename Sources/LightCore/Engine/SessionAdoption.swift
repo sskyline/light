@@ -17,7 +17,7 @@ extension SessionEngine {
         }
         remove(child.key, changes: &changes)
         routes[child.key] = ChildRoute(parent: parent, id: id, name: label)
-        var root = sessions[parent.key] ?? SessionRecord(identity: parent, lastEventAt: row.lastEventAt, cwd: row.cwd)
+        var root = sessions[parent.key] ?? SessionRecord(identity: parent, lastEventAt: row.lastEventAt)
         let wasActive = root.active
         let childTask = row.asChild(id: id, name: label, now: now.uptime, timeouts: timeouts)
         root.children[id] = childTask

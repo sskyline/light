@@ -80,7 +80,6 @@ struct SessionRecord: Sendable {
     var recent: [LightEvent] = []
     var unread: [LightEvent] = []
     var cwd: String?
-    var ended = false
 
     var activityDeadline: TimeInterval?
     var errorDeadline: TimeInterval?

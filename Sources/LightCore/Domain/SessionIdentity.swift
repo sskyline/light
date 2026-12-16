@@ -29,21 +29,35 @@ struct SessionIdentity: Hashable, Sendable {
 /// Older Hooks do not send an ID, so absence alone cannot make an event stale.
 struct TurnIdentity: Sendable {
     private(set) var id: String?
+    private var sawStart = false
     private var retired: [String] = []
 
-    mutating func accept(_ rawID: String?, starting: Bool) -> Bool {
-        let trimmed = rawID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let next = trimmed.flatMap { value -> String? in
-            guard !value.isEmpty, value.utf8.count <= 256 else { return nil }
-            return Validation.isSessionUUID(value) ? value.lowercased() : value
+    private static func normalize(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty, value.utf8.count <= 256 else { return nil }
+        return Validation.isSessionUUID(value) ? value.lowercased() : value
+    }
+
+    func repeatsStart(_ rawID: String?) -> Bool {
+        sawStart && id != nil && id == Self.normalize(rawID)
+    }
+
+    mutating func close() {
+        if let id {
+            retired.append(id)
+            if retired.count > 16 { retired.removeFirst() }
         }
+        id = nil
+        sawStart = false
+    }
+
+    mutating func accept(_ rawID: String?, starting: Bool) -> Bool {
+        let next = Self.normalize(rawID)
         if let next, retired.contains(next) { return false }
         if starting {
-            if let id, id != next {
-                retired.append(id)
-                if retired.count > 16 { retired.removeFirst() }
-            }
+            if id != next { close() }
             id = next
+            sawStart = true
             return true
         }
         guard let next else { return true }

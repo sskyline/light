@@ -37,13 +37,15 @@ extension SessionEngine {
         return nil
     }
 
-    mutating func ingestChild(_ route: ChildRoute, raw: RawIncomingEvent, event: LightEvent,
+    mutating func ingestChild(_ route: ChildRoute, source: SessionIdentity, raw: RawIncomingEvent, event: LightEvent,
                               at now: SessionTime, changes: inout SessionChanges) {
         guard event.type != .sessionStart else { return }
         let timestamp = event.timestamp
         let previous = sessions[route.parent.key]
+        // Some clients report a child under the root's ID, others run it in its own terminal.
+        let fromRoot = source == route.parent
         var session = previous ?? SessionRecord(identity: route.parent, lastEventAt: timestamp,
-                                                cwd: Validation.sanitizeCwd(raw.cwd))
+                                                cwd: fromRoot ? Validation.sanitizeCwd(raw.cwd) : nil)
         let existing = session.children[route.id]
         if event.type == .notification && existing?.state.isRunning != true { return }
         if event.type == .toolResult, let existing, !existing.state.isRunning,
@@ -72,7 +74,7 @@ extension SessionEngine {
             session.record(alert)
             changes.savePins = changes.savePins || session.isPinned
         }
-        if previous == nil {
+        if previous == nil && fromRoot {
             changes.host = .init(key: session.key, terminal: raw.terminal, preserveExisting: false)
         }
         session.children[route.id] = child

@@ -89,7 +89,7 @@ struct PinnedSessionRepository: Sendable {
         var record = SessionRecord(identity: identity, isPinned: true,
                                    lastPrompt: Validation.truncate(raw["lastPrompt"] as? String, max: 400),
                                    lastEventAt: timestamp ?? ISO8601Date.string(from: fallback),
-                                   cwd: Validation.sanitizeCwd(raw["cwd"] as? String), ended: true)
+                                   cwd: Validation.sanitizeCwd(raw["cwd"] as? String))
         if let end = raw["turnEnd"] as? [String: Any], let type = (end["type"] as? String).flatMap(TurnEnd.Kind.init),
            let date = end["timestamp"] as? String, ISO8601Date.parse(date) != nil {
             record.turn.end = TurnEnd(type: type, timestamp: date)
