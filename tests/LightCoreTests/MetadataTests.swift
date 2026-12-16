@@ -3,7 +3,7 @@ import SQLite3
 @testable import LightCore
 
 enum MetadataTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Metadata.codexSharesIndexAndInvalidatesChanges", codexSharesIndexAndInvalidatesChanges),
         ("Metadata.schemaUpdatesAndRootCycles", schemaUpdatesAndRootCycles),
         ("Metadata.claudeCachesTitleMisses", claudeCachesTitleMisses),

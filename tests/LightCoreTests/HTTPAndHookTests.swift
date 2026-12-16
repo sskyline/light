@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum HTTPAndHookTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("HTTPServer.healthStateAndEvent", localHTTPServerHealthStateAndEvent),
         ("HookInstaller.stagesBinaryAndUpdatesConfigs", hookInstallerStagesBinaryAndUpdatesConfigs),
         ("HookInstaller.rejectsMalformedConfig", rejectsMalformedConfig),

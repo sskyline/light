@@ -1,8 +1,9 @@
 import Foundation
 @testable import LightCore
 
+@MainActor
 enum AppRuntimeTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    static let allTests: [LightTest] = [
         ("Runtime.profileIsolation", profileIsolation),
         ("Runtime.exclusiveWriterAndRestart", exclusiveWriterAndRestart),
         ("Runtime.discardsStoppedRunCallbacks", discardsStoppedRunCallbacks),
@@ -17,10 +18,9 @@ enum AppRuntimeTests {
             "LIGHT_TEST_HOME": dir.path, "LIGHT_DATA_DIR": dir.appendingPathComponent("data").path,
             "LIGHT_PORT": "0", "CLAUDE_CONFIG_DIR": "/ignored/claude", "CODEX_HOME": "/ignored/codex"
         ], smokeTest: true)
-        try MainActor.assumeIsolated { try run(configuration) }
+        try run(configuration)
     }
 
-    @MainActor
     private static func waitForListener(_ runtime: AppRuntime) throws {
         let deadline = ProcessInfo.processInfo.systemUptime + 3
         while runtime.listeningPort == nil && !runtime.status.readOnly && ProcessInfo.processInfo.systemUptime < deadline {

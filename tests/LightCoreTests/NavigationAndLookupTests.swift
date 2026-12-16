@@ -4,7 +4,7 @@ import Network
 @testable import LightCore
 
 enum NavigationAndLookupTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Navigation.shellQuoteAndBuildResumeCommand", shellQuoteAndBuildResumeCommand),
         ("Navigation.antigravityFallsBackToApp", antigravityFallsBackToApp),
         ("Navigation.codexUsesThreadWithoutDesktopLookup", codexUsesThreadWithoutDesktopLookup),

@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum HookDiagnosticsTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Diagnostics.claudeWorkspaceTrust", claudeWorkspaceTrust),
         ("Diagnostics.codexHookTrust", codexHookTrust),
         ("Diagnostics.antigravitySwitches", antigravitySwitches)

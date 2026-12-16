@@ -3,7 +3,7 @@ import Foundation
 
 /// Each sequence models events from independent producers (Hook, child threads, review polling).
 enum SessionInvariantTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Session.lateTurnCannotEndOrChangeCurrentTurn", lateTurnCannotEndOrChangeCurrentTurn),
         ("Session.childWaitingSurvivesParentActivity", childWaitingSurvivesParentActivity),
         ("Session.childAlertSurvivesParentActivity", childAlertSurvivesParentActivity),

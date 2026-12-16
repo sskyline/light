@@ -3,7 +3,7 @@ import LightCore
 import SQLite3
 
 enum SessionGroupTests {
-    static let allTests = [
+    @MainActor static let allTests: [LightTest] = [
         ("SessionGroup.antigravityQuoteLookup", quoteLookup),
         ("SessionGroup.childrenAndOrdering", childrenAndOrdering),
         ("SessionGroup.activityTimeLabels", activityTimeLabels),

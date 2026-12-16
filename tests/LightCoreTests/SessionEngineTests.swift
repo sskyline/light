@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum SessionEngineTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Engine.alertDeadlinesAreIndependentOfWork", alertDeadlinesAreIndependentOfWork),
         ("Engine.expiryUsesMonotonicTime", expiryUsesMonotonicTime),
         ("Engine.waitingParentAndChildHaveIndependentDeadlines", waitingParentAndChildHaveIndependentDeadlines),

@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum EventContractTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Contract.roundTripsHookPayload", roundTripsHookPayload),
         ("Contract.preservesTerminalPresence", preservesTerminalPresence),
         ("Contract.rejectsInvalidFieldsWithoutChangingState", rejectsInvalidFieldsWithoutChangingState),

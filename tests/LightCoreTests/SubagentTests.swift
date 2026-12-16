@@ -3,7 +3,7 @@ import SQLite3
 @testable import LightCore
 
 enum SubagentTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Subagent.claudeLifecycleAndBackgroundKeepAlive", claudeLifecycleAndBackgroundKeepAlive),
         ("Subagent.failurePenetrationAndLingerFallback", failurePenetrationAndLingerFallback),
         ("Subagent.watchdogPreventsStuckWorking", watchdogPreventsStuckWorking),

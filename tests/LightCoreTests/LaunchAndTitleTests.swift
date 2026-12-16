@@ -2,7 +2,7 @@ import Foundation
 import LightCore
 
 enum LaunchAndTitleTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Environment.configDirectoryDefaultsAndOverrides", configDirectoryDefaultsAndOverrides),
         ("Titles.streamTranscriptAndRetryLateTitle", streamTranscriptAndRetryLateTitle)
     ]

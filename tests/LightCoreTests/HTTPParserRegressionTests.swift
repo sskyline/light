@@ -3,7 +3,7 @@ import Network
 @testable import LightCore
 
 enum HTTPParserRegressionTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("HTTPServer.fixedLengthAndQuery", fixedLengthAndQuery),
         ("HTTPServer.fragmentedChunkedBodyAndTrailers", fragmentedChunkedBodyAndTrailers),
         ("HTTPServer.rejectsInvalidFraming", rejectsInvalidFraming),

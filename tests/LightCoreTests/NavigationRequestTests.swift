@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum NavigationRequestTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Navigation.desktopIndexSharesConcurrentQueries", desktopIndexSharesConcurrentQueries),
         ("Navigation.onlyConfirmsDisplayedApprovals", onlyConfirmsDisplayedApprovals),
         ("Navigation.reopenedPaneCannotReplaceNewHost", reopenedPaneCannotReplaceNewHost),

@@ -2,7 +2,7 @@ import CoreGraphics
 @testable import LightCore
 
 enum PanelPlacementTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("PanelPlacement.capsuleClampedWithinVisibleArea", capsuleClampedWithinVisibleArea),
         ("PanelPlacement.dropdownOpensAboveWhenNearBottom", dropdownOpensAboveWhenNearBottom),
         ("PanelPlacement.resolveDisplayMatchesIDThenKeyThenMouse", resolveDisplayMatchesIDThenKeyThenMouse),
@@ -58,7 +58,7 @@ enum PanelPlacementTests {
 }
 
 enum ProgressOrderTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("ProgressOrder.selectsLatestTurnAndPreservesUnreadApprovals", selectsLatestTurnAndPreservesUnreadApprovals),
         ("ProgressOrder.pairsToolCallAndResultIntoSingleActivityRow", pairsToolCallAndResultIntoSingleActivityRow),
     ]

@@ -3,7 +3,7 @@ import Network
 @testable import LightCore
 
 enum LightHookCLITests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("LightHook.claudeAndAntigravityEndToEnd", claudeAndAntigravityEndToEnd),
         ("LightHook.antigravityRepliesWhenPeerDisconnects", antigravityRepliesWhenPeerDisconnects),
         ("LightHook.ignoresCodexBackgroundTurns", ignoresCodexBackgroundTurns),

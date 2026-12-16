@@ -2,7 +2,7 @@ import Foundation
 import LightCore
 
 enum ProcessRunnerRegressionTests {
-    static let allTests = [
+    @MainActor static let allTests: [LightTest] = [
         ("ProcessRunner.shortExitAndEnvironment", shortExitAndEnvironment),
         ("ProcessRunner.drainsBothPipes", drainsBothPipes),
         ("ProcessRunner.terminatesIgnoringChild", terminatesIgnoringChild),

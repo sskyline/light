@@ -28,10 +28,13 @@ func require<T>(_ value: T?, _ message: String = "unexpected nil", file: StaticS
     return value
 }
 
-@main
+// The suites are synchronous. Some exercise AppKit's run loop and the main-actor service lifetime.
+typealias LightTest = (String, @MainActor () throws -> Void)
+
+@main @MainActor
 struct LightTestRunner {
     static func main() {
-        let registered: [(String, () throws -> Void)] =
+        let registered: [LightTest] =
             SessionGroupTests.allTests +
             SubagentTests.allTests +
             StateStoreTests.allTests +

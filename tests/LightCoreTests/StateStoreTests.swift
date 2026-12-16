@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum StateStoreTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("StateStore.workingDoneAndIdleTransitions", workingDoneAndIdleTransitions),
         ("StateStore.codexChildToolsAfterStop", codexChildToolsAfterStop),
         ("StateStore.autoApprovalFailedUnreadAndAcknowledge", autoApprovalFailedUnreadAndAcknowledge),

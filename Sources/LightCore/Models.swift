@@ -376,11 +376,6 @@ public struct PresenceState: Equatable, Sendable {
 
 public enum ISO8601Date {
     private static let lock = NSLock()
-    private static let fractionalFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
     private static let seconds = Date.ISO8601FormatStyle()
     private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let localTimeFormatter: DateFormatter = {
@@ -401,9 +396,7 @@ public enum ISO8601Date {
     }
 
     public static func string(from date: Date) -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return fractionalFormatter.string(from: date)
+        fractional.format(date)
     }
 
     public static func parse(_ raw: String) -> Date? {

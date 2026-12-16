@@ -2,7 +2,7 @@ import Foundation
 @testable import LightCore
 
 enum PinRegressionTests {
-    static let allTests: [(String, () throws -> Void)] = [
+    @MainActor static let allTests: [LightTest] = [
         ("Pins.firstNetworkEventKeepsRestoredPin", firstNetworkEventKeepsRestoredPin),
         ("Pins.startupAndTimestampRoundTrip", startupAndTimestampRoundTrip),
         ("Pins.shortKeysPreserveDistinctSessions", shortKeysPreserveDistinctSessions),
