@@ -8,6 +8,7 @@ enum AppRuntimeTests {
         ("Runtime.exclusiveWriterAndRestart", exclusiveWriterAndRestart),
         ("Runtime.discardsStoppedRunCallbacks", discardsStoppedRunCallbacks),
         ("Runtime.workspacesFollowEventTime", workspacesFollowEventTime),
+        ("Runtime.coalescesDiagnosticTimestamps", coalescesDiagnosticTimestamps),
         ("Runtime.slowConsumerKeepsLatestState", slowConsumerKeepsLatestState)
     ]
 
@@ -98,6 +99,22 @@ enum AppRuntimeTests {
             try expect(!snapshots.isEmpty && snapshots.allSatisfy { $0.sessions.isEmpty })
             try expect(runtime.store.getState().sessions.isEmpty)
         }
+    }
+
+    private static func coalescesDiagnosticTimestamps() throws {
+        var activity = HookActivity()
+        let start = Date(timeIntervalSinceReferenceDate: 1000)
+        try expect(activity.record(.codex, at: start))
+        try expect(!activity.record(.claudeCode, at: start))
+        for i in 1...1000 {
+            try expect(!activity.record(.codex, at: start.addingTimeInterval(Double(i) / 10)))
+        }
+        let latest = start.addingTimeInterval(100)
+        try expectEqual(activity.takePending(), [.codex: latest, .claudeCode: start])
+        try expect(!activity.record(.codex, at: latest.addingTimeInterval(0.1)))
+        try expect(activity.takePending().isEmpty)
+        try expect(activity.record(.codex, at: latest.addingTimeInterval(1)))
+        try expectEqual(activity.takePending(), [.codex: latest.addingTimeInterval(1)])
     }
 
     private static func slowConsumerKeepsLatestState() throws {

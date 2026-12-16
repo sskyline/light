@@ -1,4 +1,26 @@
 import Foundation
+import os
+
+/// The diagnostics panel displays whole seconds. Keep at most one delivery on the main queue
+/// and the last displayed second for each provider, even during a long burst of tool events.
+struct HookActivity: Sendable {
+    private var seconds: [AgentId: TimeInterval] = [:]
+    private var pending: [AgentId: Date] = [:]
+
+    mutating func record(_ agent: AgentId, at date: Date) -> Bool {
+        let second = date.timeIntervalSinceReferenceDate.rounded(.down)
+        guard seconds[agent] != second else { return false }
+        let schedule = pending.isEmpty
+        seconds[agent] = second
+        pending[agent] = date
+        return schedule
+    }
+
+    mutating func takePending() -> [AgentId: Date] {
+        defer { pending.removeAll() }
+        return pending
+    }
+}
 
 /// Owns one listener and one writer lease for a single profile. All lifetime decisions
 /// are made on the main actor. IO and Hook processing remain on the respective service queues.
@@ -79,6 +101,7 @@ public final class AppRuntime {
             store.recordCodexDenial(thread: review.thread, turn: review.turn, reason: review.reason)
         }
         self.reviews = reviews
+        let activity = OSAllocatedUnfairLock(initialState: HookActivity())
         let listener = LocalHTTPServer(
             store: store, port: configuration.port,
             prepareForRequests: { [path = configuration.pinsPath] in
@@ -87,10 +110,12 @@ public final class AppRuntime {
             },
             onCodexHook: { reviews.track(thread: $0, turn: $1, event: $2) },
             onReceived: { [weak self] agent in
-                let date = ISO8601Date.formatZhDateTime()
+                guard activity.withLock({ $0.record(agent, at: Date()) }) else { return }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.runID == token, self.server != nil else { return }
-                    self.onReceived?(agent, date)
+                    for (agent, date) in activity.withLock({ $0.takePending() }) {
+                        self.onReceived?(agent, ISO8601Date.formatZhDateTime(date))
+                    }
                 }
             },
             onState: { [weak self] state in
