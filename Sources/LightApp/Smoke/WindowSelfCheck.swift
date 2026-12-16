@@ -91,6 +91,7 @@ extension FloatingWindows {
                 let deadline = clock.now + .seconds(2)
                 while !ready() {
                     guard clock.now < deadline else {
+                        if let panel = dropdownPanel { capture("failure", in: panel) }
                         fputs("Smoke test failed: \(description), capsule \(capsulePanel.frame.size)\n", stderr)
                         exit(1)
                     }
@@ -366,8 +367,10 @@ extension FloatingWindows {
 
                 // The first active session for one provider may be far below the fold.
                 let ids = (1...24).map { "list-" + String($0) }
+                let middle = ids[ids.count / 2]
                 for (index, id) in ids.enumerated() {
-                    vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id,
+                    let agent: AgentId = id == middle ? .trae : .codex
+                    vm.store.ingest(RawIncomingEvent(agent: agent, type: .userPrompt, sessionId: id,
                                                      cwd: "/tmp/light-demo", message: "检查任务进展 " + String(index + 1)))
                 }
                 vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: "list-last",
@@ -381,14 +384,19 @@ extension FloatingWindows {
                     }
                     return !frame.isEmpty && panel.frame.contains(frame) && frame.maxY < heading.minY
                 }
-                vm.clickCapsule(agent: .claudeCode)
-                await waitFor("last row visible after a capsule click") { selectedRowVisible("claude-code::list-last") }
-                if let panel = dropdownPanel { capture("long-list", in: panel) }
-                vm.clickCapsule(agent: .codex)
-                await waitFor("first row visible after switching agents") { selectedRowVisible("codex::list-1") }
+                for pass in 0..<6 {
+                    vm.clickCapsule(agent: .claudeCode)
+                    await waitFor("last row visible after a capsule click \(pass)") { selectedRowVisible("claude-code::list-last") }
+                    if pass == 0, let panel = dropdownPanel { capture("long-list", in: panel) }
+                    vm.clickCapsule(agent: .trae)
+                    await waitFor("middle row visible after switching agents \(pass)") { selectedRowVisible("trae::" + middle) }
+                    vm.clickCapsule(agent: .codex)
+                    await waitFor("first row visible after switching agents \(pass)") { selectedRowVisible("codex::list-1") }
+                }
                 vm.closePanel()
                 for id in ids {
-                    vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: id))
+                    let agent: AgentId = id == middle ? .trae : .codex
+                    vm.store.ingest(RawIncomingEvent(agent: agent, type: .sessionEnd, sessionId: id))
                 }
                 vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .sessionEnd, sessionId: "list-last"))
                 await waitFor("long list cleanup") { vm.list.visible.isEmpty && capsulePanel.frame.width == 56 }

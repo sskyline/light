@@ -16,12 +16,11 @@ final class LightViewModel {
     private(set) var pinWarning: String?
     private var page: Page = .closed
     var selection = SessionSelection.automatic
-    var revealSessionKey: String?
     var isHoveringCapsule = false
     var isDraggingCapsule = false
     var showIdleSessions = true { didSet { syncClock() } }
 
-    @ObservationIgnored private var panelRevision = 0
+    private(set) var panelRevision = 0
     @ObservationIgnored var onPanelOpenChanged: ((Bool) -> Void)?
     @ObservationIgnored var onPanelContentChanged: (() -> Void)?
 
@@ -74,7 +73,6 @@ final class LightViewModel {
             return
         }
         selection = session.map { .selected($0.key) } ?? .automatic
-        revealSessionKey = session?.key
         openPanel()
     }
 
@@ -87,7 +85,6 @@ final class LightViewModel {
         let wasOpen = isPanelOpen
         panelRevision &+= 1
         page = target
-        if target != .sessions { revealSessionKey = nil }
         if target == .diagnostics { diagnostics.refresh() } else { diagnostics.dismiss() }
         store.setPanelTitlesVisible(target == .sessions)
         if target == .sessions {

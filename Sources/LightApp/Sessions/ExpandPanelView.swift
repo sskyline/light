@@ -181,17 +181,15 @@ struct ExpandPanelView: View {
                 }
                 .frame(maxHeight: max(100, maxHeight - 64))
                 .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: vm.revealSessionKey, initial: true) { _, key in
-                    guard let key else { return }
-                    // Wait for the old detail row to collapse before revealing the new one.
-                    DispatchQueue.main.async {
-                        guard vm.revealSessionKey == key else { return }
-                        vm.revealSessionKey = nil
-                        guard vm.expandedSessionKey == key else { return }
-                        proxy.scrollTo(key, anchor: .top)
-                    }
+                .onAppear {
+                    guard let selected, let group = active.first(where: { $0.activity.key == selected }),
+                          group.id != active.first?.id else { return }
+                    proxy.scrollTo(group.id, anchor: .top)
                 }
             }
+            // A capsule switch opens another part of the list. Start its layout at the
+            // selected row without carrying over the previous row's expansion height.
+            .id(vm.panelRevision)
         }
         .padding(.horizontal, 16)
         .padding(.top, 15)
