@@ -4,9 +4,17 @@ import Foundation
 @main
 enum LightHookMain {
     private static let maxLogBytes: UInt64 = 512 * 1024
-    private static let suggestionMarkerPrefix = "light-codex-suggestion-"
-    private static let suggestionMarkerTTL: TimeInterval = 24 * 60 * 60
+    // Keep the existing marker filenames so a hook update can finish filtering in-flight turns.
+    private static let backgroundTurnMarkerPrefix = "light-codex-suggestion-"
+    private static let backgroundTurnMarkerTTL: TimeInterval = 24 * 60 * 60
     private static let suggestionPromptPrefix = "This is an app-generated request for a suggested next user message. The user did not write this message."
+    private static let orcaPredictionPromptPrefix =
+        "Do not call any tools and do not continue the task. " +
+        "Write the message the user is most likely to send you next, worded the way they write to you:"
+    private static let orcaBranchNamePromptPrefixes = ["the coding task", "the code changes"].map { subject in
+        "Generate a short git branch name that summarizes \(subject) described below.\n" +
+        "Output ONLY the branch name on a single line, nothing else.\n"
+    }
 
     private static let antigravityAutoBlocks: [String] = [
         "Action blocked by Mango safety policy",
@@ -384,46 +392,53 @@ enum LightHookMain {
         return nil
     }
 
-    private static func pruneStaleSuggestionMarkers() {
+    private static func pruneStaleBackgroundTurnMarkers() {
         let dir = tmpDir()
         let fm = FileManager.default
         let now = Date()
         guard let entries = try? fm.contentsOfDirectory(atPath: dir) else { return }
-        for name in entries where name.hasPrefix(suggestionMarkerPrefix) {
+        for name in entries where name.hasPrefix(backgroundTurnMarkerPrefix) {
             let full = (dir as NSString).appendingPathComponent(name)
             if let attrs = try? fm.attributesOfItem(atPath: full),
                let type = attrs[.type] as? FileAttributeType, type == .typeRegular,
                let mtime = attrs[.modificationDate] as? Date,
-               now.timeIntervalSince(mtime) > suggestionMarkerTTL {
+               now.timeIntervalSince(mtime) > backgroundTurnMarkerTTL {
                 try? fm.removeItem(atPath: full)
             }
         }
     }
 
-    private static func ignoreCodexSuggestionTurn(type: String, parsed: [String: Any], sessionId: String?) -> Bool {
-        let prompt = findStringByKey(parsed, keys: ["prompt", "user_prompt", "userPrompt", "message", "text", "input"]) ?? ""
-        let isSuggestion = (type == "user_prompt") && prompt.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(suggestionPromptPrefix)
-        guard let sessionId, !sessionId.isEmpty else { return isSuggestion }
+    private static func isCodexBackgroundPrompt(_ prompt: String?, transcriptPath: String?) -> Bool {
+        guard let prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        if prompt.hasPrefix(suggestionPromptPrefix) { return true }
+        // A missing transcript alone is insufficient to classify a user turn as a background task.
+        guard (transcriptPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty else { return false }
+        return prompt.hasPrefix(orcaPredictionPromptPrefix) || orcaBranchNamePromptPrefixes.contains(where: prompt.hasPrefix)
+    }
+
+    private static func ignoreCodexBackgroundTurn(type: String, prompt: String?, transcriptPath: String?, sessionId: String?) -> Bool {
+        let isBackground = type == "user_prompt" && isCodexBackgroundPrompt(prompt, transcriptPath: transcriptPath)
+        guard let sessionId, !sessionId.isEmpty else { return isBackground }
 
         let digest = SHA256.hash(data: Data(sessionId.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
-        let marker = (tmpDir() as NSString).appendingPathComponent("\(suggestionMarkerPrefix)\(hex)")
+        let marker = (tmpDir() as NSString).appendingPathComponent("\(backgroundTurnMarkerPrefix)\(hex)")
         let fm = FileManager.default
 
         if type == "user_prompt" {
-            if isSuggestion {
+            if isBackground {
                 fm.createFile(atPath: marker, contents: Data(), attributes: [.posixPermissions: 0o600])
-                pruneStaleSuggestionMarkers()
+                pruneStaleBackgroundTurnMarkers()
             } else {
                 try? fm.removeItem(atPath: marker)
             }
-            return isSuggestion
+            return isBackground
         }
 
         var ignored = false
         if let attrs = try? fm.attributesOfItem(atPath: marker),
            let mtime = attrs[.modificationDate] as? Date {
-            if Date().timeIntervalSince(mtime) <= suggestionMarkerTTL {
+            if Date().timeIntervalSince(mtime) <= backgroundTurnMarkerTTL {
                 ignored = true
             } else {
                 try? fm.removeItem(atPath: marker)
@@ -487,13 +502,13 @@ enum LightHookMain {
             ?? (envSessionId?.isEmpty == false ? envSessionId : nil)
             ?? findStringByKey(parsed, keys: ["session_id", "sessionId", "thread_id", "threadId", "conversation_id", "conversationId"])
 
-        if ignoreCodexSuggestionTurn(type: type, parsed: parsed, sessionId: sessionId) {
-            rotatedLog(fileName: "light-codex-hook.log", message: "ignored event=\(hookEvent) reason=app_generated_suggestion")
+        let prompt = findStringByKey(parsed, keys: ["prompt", "user_prompt", "userPrompt", "message", "text", "input"])
+        if ignoreCodexBackgroundTurn(type: type, prompt: prompt, transcriptPath: parsed["transcript_path"] as? String, sessionId: sessionId) {
+            rotatedLog(fileName: "light-codex-hook.log", message: "ignored event=\(hookEvent) reason=app_generated_turn")
             exit(0)
         }
 
         let tool = findStringByKey(parsed, keys: ["tool_name", "toolName", "tool", "name", "subagent_type", "subagentType"])
-        let prompt = findStringByKey(parsed, keys: ["prompt", "user_prompt", "userPrompt", "message", "text", "input"])
         let command = getNestedString(parsed, path: ["tool_input", "command"])
             ?? getNestedString(parsed, path: ["toolInput", "command"])
             ?? getNestedString(parsed, path: ["input", "command"])

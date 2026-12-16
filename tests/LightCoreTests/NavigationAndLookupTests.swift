@@ -1044,7 +1044,73 @@ enum LightHookCLITests {
     static let allTests: [(String, () throws -> Void)] = [
         ("LightHook.claudeAndAntigravityEndToEnd", claudeAndAntigravityEndToEnd),
         ("LightHook.antigravityRepliesWhenPeerDisconnects", antigravityRepliesWhenPeerDisconnects),
+        ("LightHook.ignoresCodexBackgroundTurns", ignoresCodexBackgroundTurns),
     ]
+
+    static func ignoresCodexBackgroundTurns() throws {
+        let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        let executable = execDir.appendingPathComponent("light-hook")
+        try expect(FileManager.default.isExecutableFile(atPath: executable.path))
+
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("light-codex-hooks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        let store = StateStore()
+        let ready = DispatchSemaphore(value: 0)
+        let server = LocalHTTPServer(store: store, port: 0, onState: { state in
+            if case .listening = state { ready.signal() }
+        })
+        server.start()
+        defer { server.stop() }
+        try expectEqual(ready.wait(timeout: .now() + 5), .success)
+
+        var env = ProcessInfo.processInfo.environment
+        env["LIGHT_PORT"] = String(server.boundPort)
+        env["TMPDIR"] = temp.path
+
+        func send(_ event: String, sessionId: String, fields: [String: Any] = [:]) throws {
+            var payload = fields
+            payload["session_id"] = sessionId
+            let process = Process()
+            process.executableURL = executable
+            process.arguments = ["codex", event]
+            process.environment = env
+            let input = Pipe()
+            process.standardInput = input
+            try process.run()
+            try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+            try input.fileHandleForWriting.close()
+            process.waitUntilExit()
+            try expectEqual(process.terminationStatus, 0)
+        }
+
+        let prediction = """
+        Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, worded the way they write to you: a short, direct request of at most 20 words.
+        """
+        let branchName = """
+        Generate a short git branch name that summarizes the coding task described below.
+        Output ONLY the branch name on a single line, nothing else.
+
+        User request:
+        Add keyboard navigation.
+        """
+        let builtInSuggestion = "This is an app-generated request for a suggested next user message. The user did not write this message."
+        for (prompt, endEvent) in [(prediction, "Interrupt"), (branchName, "Stop"), (builtInSuggestion, "Stop")] {
+            let id = UUID().uuidString.lowercased()
+            try send("UserPromptSubmit", sessionId: id, fields: ["prompt": prompt, "transcript_path": NSNull()])
+            try expect(store.getState().sessions.isEmpty, "Background prompt appeared in the session list")
+            try send("PreToolUse", sessionId: id, fields: ["tool_name": "Bash"])
+            try send(endEvent, sessionId: id)
+            try expect(store.getState().sessions.isEmpty, "A follow-up event created an orphan session")
+        }
+
+        let persisted = UUID().uuidString.lowercased()
+        try send("UserPromptSubmit", sessionId: persisted, fields: ["prompt": branchName, "transcript_path": "/tmp/rollout.jsonl"])
+        let normal = UUID().uuidString.lowercased()
+        try send("UserPromptSubmit", sessionId: normal, fields: ["prompt": "Generate a short git branch name for this change."])
+        try expectEqual(Set(store.getState().sessions.map(\.key)), ["codex::\(persisted)", "codex::\(normal)"])
+    }
 
     static func claudeAndAntigravityEndToEnd() throws {
         let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
