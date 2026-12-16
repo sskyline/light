@@ -6,9 +6,68 @@ enum HTTPAndHookTests {
         ("HTTPServer.healthStateAndEvent", localHTTPServerHealthStateAndEvent),
         ("HookInstaller.stagesBinaryAndUpdatesConfigs", hookInstallerStagesBinaryAndUpdatesConfigs),
         ("HookInstaller.rejectsMalformedConfig", rejectsMalformedConfig),
+        ("HookInstaller.preservesSimilarlyNamedHandlers", preservesSimilarlyNamedHandlers),
+        ("HookInstaller.doesNotOverwriteInterveningEdits", doesNotOverwriteInterveningEdits),
         ("HookInstaller.replacesBinaryAtomically", replacesBinaryAtomically),
         ("DirectoryLock.exclusivity", directoryLockExclusivity),
     ]
+
+    private static func doesNotOverwriteInterveningEdits() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("light-config-\(UUID().uuidString)")
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("settings.json")
+        let beforeCreation = HookConfigurationFile(at: file.path)
+        func reject(_ loading: HookConfigurationFile) throws {
+            var result = HookTargetResult(target: "Claude", path: file.path, added: 1)
+            loading.save(["hooks": [:]], result: &result)
+            try expect(!result.changed && result.error != nil)
+            try expect(result.backupPath == nil)
+        }
+        try Data("{}".utf8).write(to: file)
+        try reject(beforeCreation)
+        let loaded = HookConfigurationFile(at: file.path)
+        let edit = Data(#"{"changedInEditor":true}"#.utf8)
+        try edit.write(to: file)
+        try reject(loaded)
+        try expectEqual(try Data(contentsOf: file), edit)
+        let other = dir.appendingPathComponent("other.json")
+        let link = dir.appendingPathComponent("symlink.json")
+        try edit.write(to: other)
+        try fm.createSymbolicLink(at: link, withDestinationURL: file)
+        let linked = HookConfigurationFile(at: link.path)
+        try fm.removeItem(at: link)
+        try fm.createSymbolicLink(at: link, withDestinationURL: other)
+        try reject(linked)
+        try expectEqual(try Data(contentsOf: other), edit)
+    }
+
+    private static func preservesSimilarlyNamedHandlers() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("light-hooks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent(".claude/settings.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let custom = "'/local/my-light-hook-wrapper' 'claude' 'user_prompt'"
+        let handler = ["type": "command", "command": custom]
+        let config: [String: Any] = ["hooks": ["UserPromptSubmit": [["hooks": [handler]]]]]
+        try JSONSerialization.data(withJSONObject: config).write(to: file)
+        let source = home.appendingPathComponent("fake-binary")
+        try Data("test".utf8).write(to: source)
+        func install(_ directory: String, port: Int) -> InstallHooksResult {
+            HookInstaller.installHooks(sourceHookBinary: source.path, userDataPath: home.appendingPathComponent(directory).path,
+                                       port: port, homeDir: home.path)
+        }
+        let installed = install("Light's hooks", port: 53000)
+        try expect(installed.claude.changed)
+        let migrated = install("new", port: 53001)
+        try expect(migrated.claude.changed)
+        let updated = try String(contentsOf: file, encoding: .utf8)
+        try expect(updated.contains(custom))
+        try expect(!updated.contains("53000"))
+        try expect(updated.contains("53001"))
+        try expect(!install("new", port: 53001).claude.changed)
+    }
 
     static func localHTTPServerHealthStateAndEvent() throws {
         let store = StateStore()
