@@ -11,12 +11,10 @@ extension SessionEngine {
         if routes[child.key]?.parent != parent {
             for (key, route) in routes where route.parent == child { routes[key]?.parent = parent }
         }
-        guard let row = sessions[child.key] else {
-            routes[child.key] = ChildRoute(parent: parent, id: id, name: label)
-            return
-        }
-        remove(child.key, changes: &changes)
-        routes[child.key] = ChildRoute(parent: parent, id: id, name: label)
+        let adopted = sessions[child.key]
+        if adopted != nil { remove(child.key, changes: &changes) }
+        remember(ChildRoute(parent: parent, id: id, name: label), for: child.key)
+        guard let row = adopted else { return }
         var root = sessions[parent.key] ?? SessionRecord(identity: parent, lastEventAt: row.lastEventAt)
         let wasActive = root.active
         let childTask = row.asChild(id: id, name: label, now: now.uptime, timeouts: timeouts)

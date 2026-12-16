@@ -39,12 +39,15 @@ struct SessionChanges {
 struct SessionEngine: Sendable {
     static let recentCap = 30
     static let subagentCap = 50
+    static let hintWindow = 512
 
     let timeouts: SessionTimeouts
     private(set) var sessions: [String: SessionRecord] = [:]
     private(set) var order: [String] = []
     var routes: [String: ChildRoute] = [:]
     private(set) var ignored: Set<String> = []
+    private var recentRoutes = Set<String>()
+    private var recentIgnored = Set<String>()
     private var approvalSequence = 0
 
     init(timeouts: SessionTimeouts = .init()) {
@@ -63,7 +66,12 @@ struct SessionEngine: Sendable {
             let parent = SessionIdentity(agent: identity.agent, rawID: parentID)
             adopt(identity, into: root(of: parent), name: name, at: now, changes: &changes)
         case .ignore(let key):
+            if recentIgnored.count >= Self.hintWindow {
+                ignored = recentIgnored
+                recentIgnored.removeAll(keepingCapacity: true)
+            }
             ignored.insert(key)
+            recentIgnored.insert(key)
             remove(key, changes: &changes)
         case let .denial(thread, turn, reason):
             recordDenial(thread: thread, turn: turn, reason: reason, at: now, changes: &changes)
@@ -137,6 +145,19 @@ struct SessionEngine: Sendable {
         changes.removed.insert(key)
         changes.immediate = true
         changes.savePins = changes.savePins || session.isPinned
+    }
+
+    /// Some providers send only a child start, or never report an internal thread's end.
+    /// Two batches of recent IDs cover late events. Never evict a live relationship.
+    mutating func remember(_ route: ChildRoute, for key: String) {
+        if recentRoutes.count >= Self.hintWindow {
+            routes = routes.filter { id, route in
+                recentRoutes.contains(id) || sessions[route.parent.key]?.children[route.id] != nil
+            }
+            recentRoutes.removeAll(keepingCapacity: true)
+        }
+        recentRoutes.insert(key)
+        routes[key] = route
     }
 
     mutating func nextApprovalID() -> Int {

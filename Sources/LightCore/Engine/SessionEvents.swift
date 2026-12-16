@@ -15,6 +15,7 @@ extension SessionEngine {
         if let route = routeChild(identity, raw: raw, at: now, changes: &changes) {
             guard !ignored.contains(route.parent.key) else { return }
             ingestChild(route, source: identity, raw: raw, event: event, at: now, changes: &changes)
+            if event.type == .sessionEnd, changes.changed { routes.removeValue(forKey: identity.key) }
             return
         }
 
@@ -40,6 +41,7 @@ extension SessionEngine {
                 return
             }
             session.endSession()
+            routes = routes.filter { $0.value.parent != identity }
             put(session, changes: &changes)
             changes.savePins = session.isPinned
             return

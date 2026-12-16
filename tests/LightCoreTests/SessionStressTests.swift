@@ -4,9 +4,28 @@ import Foundation
 /// Repeatable cross-session workloads. Use logical time for all state-machine assertions.
 enum SessionStressTests {
     @MainActor static let allTests: [LightTest] = [
+        ("Stress.boundsOrphanedThreadHints", boundsOrphanedThreadHints),
         ("Stress.parallelWorkspaces", parallelWorkspaces),
         ("Stress.replayMixedSessions", replayMixedSessions)
     ]
+
+    private static func boundsOrphanedThreadHints() throws {
+        var engine = SessionEngine()
+        let now = SessionTime(wall: Date(timeIntervalSince1970: 0), uptime: 0)
+        let active = RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: "live", parentSessionId: "root")
+        _ = engine.reduce(.hook(active), at: now)
+        for i in 0..<(SessionEngine.hintWindow * 4) {
+            _ = engine.reduce(.ignore("codex::internal\(i)"), at: now)
+            _ = engine.reduce(.adopt(child: "codex::pending\(i)", parentID: "other", name: nil), at: now)
+        }
+        try expect(engine.ignored.count <= SessionEngine.hintWindow * 2)
+        try expect(engine.routes.count <= SessionEngine.hintWindow * 2 + 1)
+        try expect(engine.ignored.contains("codex::internal\(SessionEngine.hintWindow * 4 - 1)"))
+        try expectEqual(engine.routes["codex::live"]?.parent.key, "codex::root")
+        _ = engine.reduce(.hook(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: "live")), at: now)
+        try expect(engine.routes["codex::live"] == nil)
+        try expectEqual(engine.sessions["codex::root"]?.status, .done)
+    }
 
     private static func parallelWorkspaces() throws {
         let store = StateStore()
