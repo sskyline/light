@@ -31,10 +31,11 @@ func require<T>(_ value: T?, _ message: String = "unexpected nil", file: StaticS
 @main
 struct LightTestRunner {
     static func main() {
-        let cases: [(String, () throws -> Void)] =
+        let registered: [(String, () throws -> Void)] =
             SessionGroupTests.allTests +
             SubagentTests.allTests +
             StateStoreTests.allTests +
+            SessionEngineTests.allTests +
             PinRegressionTests.allTests +
             PanelPlacementTests.allTests +
             ProgressOrderTests.allTests +
@@ -46,6 +47,14 @@ struct LightTestRunner {
             LaunchAndTitleTests.allTests +
             LightHookCLITests.allTests
 
+        let prefixes = CommandLine.arguments.dropFirst()
+        let cases = registered.filter { name, _ in
+            prefixes.isEmpty || prefixes.contains(where: { name.hasPrefix($0) })
+        }
+        guard !cases.isEmpty else {
+            fputs("No test matches the supplied name prefixes.\n", stderr)
+            exit(2)
+        }
         var passed = 0
         var failed = 0
         for (name, fn) in cases {
