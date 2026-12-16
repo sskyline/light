@@ -12,6 +12,14 @@ APP_DIR="${OUT_DIR}/Light.app"
 ASSETS_DIR="${ROOT}/Resources"
 
 cd "${ROOT}"
+# Keep source builds usable outside Git. Stamp only the commit and build-input status,
+# never a local path, branch name or remote URL.
+REVISION=""
+if [[ -e .git ]] && REVISION="$(git rev-parse --verify HEAD 2>/dev/null)"; then
+  if [[ -n "$(git status --porcelain -- Package.swift Package.resolved Resources Sources scripts/build.sh)" ]]; then
+    REVISION="${REVISION}-dirty"
+  fi
+fi
 BUILD_ARGS=(-c "${CONFIG}")
 if [[ "${CONFIG}" == debug ]]; then
   # SwiftPM can spend seconds planning even when every input is unchanged.
@@ -20,7 +28,7 @@ if [[ "${CONFIG}" == debug ]]; then
     {
       swift --version
       xcrun --sdk macosx --show-sdk-build-version
-      printf '%s\n' "${ROOT}" "${VERSION}" "${DEVELOPER_DIR:-}" "${TOOLCHAINS:-}" "${SDKROOT:-}" "${SWIFT_EXEC:-}"
+      printf '%s\n' "${ROOT}" "${VERSION}" "${REVISION}" "${DEVELOPER_DIR:-}" "${TOOLCHAINS:-}" "${SDKROOT:-}" "${SWIFT_EXEC:-}"
       shasum Package*.swift scripts/build.sh
       if [[ -f Package.resolved ]]; then shasum Package.resolved; fi
       find -L Sources tests/LightCoreTests -type f -exec shasum {} + | LC_ALL=C sort
@@ -31,7 +39,7 @@ if [[ "${CONFIG}" == debug ]]; then
   )"
   if [[ -f "${INPUTS_FILE}" && "$(<"${INPUTS_FILE}")" == "${INPUTS}" &&
         -x "${APP_DIR}/Contents/MacOS/Light" && -x "${APP_DIR}/Contents/MacOS/light-hook" ]] &&
-     codesign --verify "${APP_DIR}" 2>/dev/null; then
+     codesign --verify --deep --strict "${APP_DIR}" 2>/dev/null; then
     echo "==> Using existing Debug app."
     exit 0
   fi
@@ -110,8 +118,14 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+if [[ -n "${REVISION}" ]]; then
+  plutil -insert LightSourceRevision -string "${REVISION}" "${APP_DIR}/Contents/Info.plist"
+  echo "==> Source revision: ${REVISION}"
+fi
+
 echo "==> Ad-hoc code signing..."
-codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
+codesign --force --deep --sign - "${APP_DIR}"
+codesign --verify --deep --strict "${APP_DIR}"
 if [[ "${CONFIG}" == debug ]]; then
   printf '%s\n' "${INPUTS}" > "${INPUTS_FILE}"
 fi
