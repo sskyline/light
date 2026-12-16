@@ -129,13 +129,19 @@ struct PinnedSessionRepository: Sendable {
     }
 }
 
-/// Accessed by StateStore on its serial queue. An unreadable file is never treated as empty.
+/// The store owns scheduling and warnings. Only immutable snapshots cross to the file queue.
+/// Replacing a queued snapshot is safe because every write includes the entire pinned list.
 final class PinStorage {
+    private let io = DispatchQueue(label: "com.light.pin-writer", qos: .utility)
     private var repository: PinnedSessionRepository?
     private var readOnly = false
+    private var pending: DispatchWorkItem?
+    private var revision: UInt64 = 0
     private(set) var warning: String?
+    private static let failed = "固定会话保存失败。请检查磁盘空间和文件权限后重试。"
 
     func attach(path: String, mode: StateStore.PersistenceMode) -> PinnedSessionRepository.LoadResult {
+        detach()
         let file = PinnedSessionRepository(url: URL(fileURLWithPath: path))
         let loaded = file.load()
         warning = loaded.warning
@@ -145,21 +151,43 @@ final class PinStorage {
     }
 
     func detach() {
+        // No old write can outlive the directory lock or leak into another profile.
+        io.sync {}
+        revision &+= 1
+        pending = nil
         repository = nil
         readOnly = false
         warning = nil
     }
 
-    func save(_ pins: [SessionPin]) -> Bool {
+    func commit(_ pins: [SessionPin]) -> Bool {
         guard !readOnly else { return false }
         guard let repository else { return true }
-        do {
-            try repository.save(pins)
-            warning = nil
-            return true
-        } catch {
-            warning = "固定会话保存失败。请检查磁盘空间和文件权限后重试。"
-            return false
+        revision &+= 1
+        pending = nil
+        let saved = io.sync { (try? repository.save(pins)) != nil }
+        warning = saved ? nil : Self.failed
+        return saved
+    }
+
+    func enqueue(_ pins: [SessionPin], completion: @escaping @Sendable (UInt64, Bool) -> Void) -> DispatchWorkItem? {
+        guard !readOnly, let repository else { return nil }
+        revision &+= 1
+        pending?.cancel()
+        let job = DispatchWorkItem { [revision] in
+            let saved = (try? repository.save(pins)) != nil
+            completion(revision, saved)
         }
+        pending = job
+        io.async(execute: job)
+        return job
+    }
+
+    func finish(_ ticket: UInt64, saved: Bool) -> Bool {
+        guard ticket == revision else { return false }
+        pending = nil
+        let before = warning
+        warning = saved ? nil : Self.failed
+        return warning != before
     }
 }

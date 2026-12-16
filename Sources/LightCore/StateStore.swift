@@ -77,12 +77,15 @@ public final class StateStore: @unchecked Sendable {
 
     @discardableResult
     public func ingest(_ rawEvent: RawIncomingEvent) -> LightEvent {
-        let (event, callback) = queue.sync {
+        let (event, callback, write) = queue.sync {
             let changes = engine.reduce(.hook(rawEvent), at: Self.now())
-            apply(changes)
+            let write = apply(changes)
             // Even an ignored event receives a normalized reply under the original HTTP contract.
-            return (changes.event!, eventHandler)
+            guard let event = changes.event else { preconditionFailure("Missing Hook event") }
+            return (event, eventHandler, write)
         }
+        // A pinned turn boundary is durable on return. Do not hold the state queue during I/O.
+        if rawEvent.type.isMilestone { write?.wait() }
         callback?(event)
         return event
     }
@@ -119,10 +122,11 @@ public final class StateStore: @unchecked Sendable {
     }
 
     private func send(_ input: SessionInput) {
-        queue.sync {
+        let write = queue.sync {
             let changes = engine.reduce(input, at: Self.now())
-            apply(changes)
+            return apply(changes)
         }
+        if case .adopt = input { write?.wait() }
     }
 
     // A user-visible pin or removal is committed to disk before we publish it.
@@ -132,7 +136,7 @@ public final class StateStore: @unchecked Sendable {
             var changes = candidate.reduce(input, at: Self.now())
             guard changes.changed else { return false }
             if changes.savePins {
-                guard pins.save(snapshotPins(from: candidate)) else {
+                guard pins.commit(snapshotPins(from: candidate)) else {
                     publish(immediate: true)
                     return false
                 }
@@ -144,8 +148,9 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
-    private func apply(_ changes: SessionChanges) {
-        guard changes.changed else { return }
+    @discardableResult
+    private func apply(_ changes: SessionChanges) -> DispatchWorkItem? {
+        guard changes.changed else { return nil }
         for key in changes.removed {
             timers.removeValue(forKey: key)?.item.cancel()
             destinations.entries.removeValue(forKey: key)
@@ -158,8 +163,9 @@ public final class StateStore: @unchecked Sendable {
             scheduleDeadline(for: session)
             if destinations.shouldDiscover(session) { startLookup(key: key, refresh: false) }
         }
-        if save { _ = pins.save(snapshotPins(from: engine)) }
+        let write = save ? schedulePinSave() : nil
         publish(immediate: changes.immediate)
+        return write
     }
 
     private func scheduleDeadline(for session: SessionRecord) {
@@ -227,7 +233,13 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
-    func schedulePinSave() {
-        _ = pins.save(snapshotPins(from: engine))
+    @discardableResult
+    func schedulePinSave() -> DispatchWorkItem? {
+        pins.enqueue(snapshotPins(from: engine)) { [weak self] revision, saved in
+            self?.queue.async { [weak self] in
+                guard let self, self.pins.finish(revision, saved: saved) else { return }
+                self.publish(immediate: true)
+            }
+        }
     }
 }

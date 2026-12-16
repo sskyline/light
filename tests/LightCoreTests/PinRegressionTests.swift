@@ -10,6 +10,8 @@ enum PinRegressionTests {
         ("Pins.optionalNavigationDoesNotInvalidatePin", optionalNavigationDoesNotInvalidatePin),
         ("Pins.lateAdoptionTransfersPinToRoot", lateAdoptionTransfersPinToRoot),
         ("Pins.unreadablePinFileIsNotOverwritten", unreadablePinFileIsNotOverwritten),
+        ("Pins.drainBeforeUnlockKeepsLatestState", drainBeforeUnlockKeepsLatestState),
+        ("Pins.readOnlyAndPartialFilesRejectMutations", readOnlyAndPartialFilesRejectMutations),
         ("Navigation.terminalWinsDuringDesktopLookup", terminalWinsDuringDesktopLookup),
     ]
 
@@ -159,6 +161,51 @@ enum PinRegressionTests {
                 try expect(!store.setPinned(key: "codex::task", pinned: true))
                 try expectEqual(try Data(contentsOf: url), data)
             }
+        }
+    }
+
+    private static func drainBeforeUnlockKeepsLatestState() throws {
+        try withHome { home in
+            let path = home.appendingPathComponent("pins.json").path
+            let store = StateStore(pinnedFilePath: path)
+            let id = UUID().uuidString.lowercased()
+            let key = "claude-code::" + id
+            store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: id))
+            try expect(store.setPinned(key: key, pinned: true))
+            for index in 1...50 {
+                store.ingest(RawIncomingEvent(agent: .claudeCode, type: .toolUse, sessionId: id,
+                                              cwd: "/tmp/dir\(index)", tool: "Read"))
+            }
+            store.suspendPersistence()
+            let reader = StateStore(pinnedFilePath: path)
+            try expectEqual(reader.getResumeContext(key: key)?.cwd, "/tmp/dir50")
+            let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber
+            try expectEqual(mode?.intValue, 0o600)
+            try expectEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), ["pins.json"])
+        }
+    }
+
+    private static func readOnlyAndPartialFilesRejectMutations() throws {
+        try withHome { home in
+            let url = home.appendingPathComponent("pins.json")
+            let store = StateStore(pinnedFilePath: url.path)
+            store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: "task"))
+            try expect(store.setPinned(key: "codex::task", pinned: true))
+            let reader = StateStore()
+            reader.configurePersistence(pinnedFilePath: url.path, mode: .readOnly)
+            try expect(!reader.setPinned(key: "codex::task", pinned: false))
+            var file = try require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            var rows = try require(file["sessions"] as? [[String: Any]])
+            rows.append(["malformed": true])
+            file["sessions"] = rows
+            let partial = try JSONSerialization.data(withJSONObject: file)
+            try partial.write(to: url)
+            let recovered = StateStore(pinnedFilePath: url.path)
+            try expectEqual(recovered.getState().sessions.map(\.key), ["codex::task"])
+            try expect(recovered.getState().pinWarning != nil)
+            recovered.removeSession(key: "codex::task")
+            try expectEqual(recovered.getState().sessions.count, 1)
+            try expectEqual(try Data(contentsOf: url), partial)
         }
     }
 
