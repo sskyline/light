@@ -89,6 +89,15 @@ extension StateStore {
         }
     }
 
+    public func refreshMissingDestinations() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.engine.sessions.values where self.destinations.shouldDiscover(session) {
+                if self.destinations.target(for: session) == nil { self.startLookup(key: session.key, refresh: false) }
+            }
+        }
+    }
+
     public func refreshAllDestinations() {
         queue.async { [weak self] in
             guard let self else { return }

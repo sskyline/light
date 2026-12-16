@@ -6,7 +6,8 @@ enum SessionGroupTests {
     static let allTests = [
         ("SessionGroup.antigravityQuoteLookup", quoteLookup),
         ("SessionGroup.childrenAndOrdering", childrenAndOrdering),
-        ("SessionGroup.activityTimeLabels", activityTimeLabels)
+        ("SessionGroup.activityTimeLabels", activityTimeLabels),
+        ("SessionGroup.selectionAndClockPolicy", selectionAndClockPolicy)
     ]
 
     static func quoteLookup() throws {
@@ -42,6 +43,29 @@ enum SessionGroupTests {
         let parent = AntigravityConversationInfo.read(sessionID: root, geminiHome: home.path)
         try expectEqual(parent.title, "主对话")
         try expect(parent.parentID == nil && parent.relationshipKnown)
+    }
+
+    static func selectionAndClockPolicy() throws {
+        let time = "2026-12-02T06:25:00Z"
+        let idle = SessionState(key: "idle", agent: .codex, sessionId: "idle", status: .idle, pinned: true, lastEventAt: time)
+        let work = SessionState(key: "work", agent: .codex, sessionId: "work", status: .working, lastEventAt: time, startedAt: time)
+        let error = SessionState(key: "error", agent: .codex, sessionId: "error", status: .error, lastEventAt: time)
+        let quiet = SessionList(AppStateSnapshot(sessions: [idle]))
+        try expect(quiet.clockInterval(sessionsVisible: false, showIdle: true) == nil)
+        try expect(quiet.clockInterval(sessionsVisible: true, showIdle: false) == nil)
+        try expectEqual(quiet.clockInterval(sessionsVisible: true, showIdle: true), 30)
+        let busy = SessionList(AppStateSnapshot(sessions: [work, idle]))
+        try expectEqual(busy.clockInterval(sessionsVisible: false, showIdle: false), 1)
+        let alert = SessionList(AppStateSnapshot(sessions: [error, work, idle]))
+        try expect(alert.clockInterval(sessionsVisible: false, showIdle: true) == nil)
+        try expectEqual(alert.clockInterval(sessionsVisible: true, showIdle: false), 1)
+        try expectEqual(alert.activeGroups.map(\.id), ["error", "work"])
+        try expectEqual(alert.idleGroups.map(\.id), ["idle"])
+        try expectEqual(SessionSelection.automatic.expandedKey(in: alert, showIdle: true), "error")
+        try expectEqual(SessionSelection.selected("idle").expandedKey(in: alert, showIdle: true), "idle")
+        try expectEqual(SessionSelection.selected("idle").expandedKey(in: alert, showIdle: false), "error")
+        try expectEqual(SessionSelection.selected("gone").expandedKey(in: busy, showIdle: true), "work")
+        try expect(SessionSelection.collapsed.expandedKey(in: busy, showIdle: true) == nil)
     }
 
     static func activityTimeLabels() throws {

@@ -155,6 +155,11 @@ public final class StateStore: @unchecked Sendable {
         }
     }
 
+    public func acknowledgeApprovals(key: String, ids: Set<Int>) {
+        guard !ids.isEmpty else { return }
+        send(.acknowledge(key: key, approvalIDs: ids))
+    }
+
     public func acknowledgeAllApprovals(key: String) { send(.acknowledge(key: key, approvalIDs: nil)) }
 
     @discardableResult

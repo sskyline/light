@@ -91,7 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         capsulePanel.orderFrontRegardless()
-        vm.startServices()
+        if smokeTest { installSmokeReporter() }
+        vm.runtime.start()
         if smokeTest {
             runSmokeSelfCheck()
         }
@@ -559,6 +560,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     // MARK: - Smoke Test
 
+    private func installSmokeReporter() {
+        let runtime = vm.runtime
+        let original = runtime.onStatus
+        runtime.onStatus = { [weak runtime] status in
+            original?(status)
+            if let port = runtime?.listeningPort {
+                FileHandle.standardOutput.write(Data("LIGHT_TEST_PORT=\(port)\n".utf8))
+            } else if status.readOnly {
+                FileHandle.standardOutput.write(Data("LIGHT_TEST_READ_ONLY=1\n".utf8))
+            }
+        }
+    }
+
     private func postSmokeMouse(_ type: NSEvent.EventType, at location: CGPoint, in panel: NSWindow? = nil) {
         guard let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: (panel ?? capsulePanel).windowNumber,
@@ -704,7 +718,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id))
             await waitFor("Codex working label fits") { capsulePanel.frame.width > 110 }
             let singleWidth = capsulePanel.frame.width
-            vm.now = Date().addingTimeInterval(3 * 60 + 18)
+            vm.clock.now = Date().addingTimeInterval(3 * 60 + 18)
             await waitFor("longer elapsed time fits") { capsulePanel.frame.width > singleWidth }
             try? await Task.sleep(for: .milliseconds(260))
             guard let view = capsulePanel.contentView,
@@ -727,7 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard right >= left, abs(left - rightMargin) <= 3 else {
                 fatalError("Uneven capsule text margins: \(left) and \(rightMargin) px")
             }
-            vm.now = Date()
+            vm.clock.now = Date()
             vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: id))
             await waitFor("two agent labels fit") { capsulePanel.frame.width > singleWidth + 65 }
             let twoAgentWidth = capsulePanel.frame.width
@@ -744,7 +758,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let panel = dropdownPanel else { fatalError("Smoke panel missing") }
             await waitFor("tool activity group") { smokeButton("activity-group", in: panel) != nil }
             guard let codexKey = vm.expandedSessionKey,
-                  let claudeKey = vm.activeSessions.first(where: { $0.agent == .claudeCode })?.key else {
+                  let claudeKey = vm.list.active.first(where: { $0.agent == .claudeCode })?.key else {
                 fatalError("Smoke sessions missing")
             }
             let codexHeight = panel.frame.height
@@ -800,52 +814,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: id))
             vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .sessionEnd, sessionId: id))
             await waitFor("capsule shrinks after sessions end") { capsulePanel.frame.width == 56 }
-            if let root = vm.environment["LIGHT_TEST_GROUP_PARENT"], let child = vm.environment["LIGHT_TEST_GROUP_CHILD"] {
+            if let root = vm.runtime.configuration.environment["LIGHT_TEST_GROUP_PARENT"], let child = vm.runtime.configuration.environment["LIGHT_TEST_GROUP_CHILD"] {
                 let rootKey = "antigravity::" + root
                 let childKey = "antigravity::" + child
                 var countedSeparately = false
-                let observation = vm.$sessionGroups.sink { groups in
-                    let keys = groups.map(\.id)
+                let observation = vm.runtime.onSnapshot
+                vm.runtime.onSnapshot = { [weak model = self.vm] snapshot in
+                    observation?(snapshot)
+                    let keys = model?.list.groups.map(\.id) ?? []
                     if keys.contains(rootKey) && keys.contains(childKey) { countedSeparately = true }
                 }
                 vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .userPrompt, sessionId: root,
                                                  timestamp: ISO8601Date.string(from: Date().addingTimeInterval(-10))))
                 vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .userPrompt, sessionId: child))
                 await waitFor("Antigravity capsule groups follow-ups before opening the panel") {
-                    guard !vm.isPanelOpen, let family = vm.sessionGroups.first(where: { $0.id == rootKey }) else { return false }
-                    return family.children.map(\.key) == [childKey] && vm.activeByAgent[.antigravity]?.map(\.key) == [childKey]
+                    guard !vm.isPanelOpen, let family = vm.list.groups.first(where: { $0.id == rootKey }) else { return false }
+                    return family.children.map(\.key) == [childKey] && vm.list.activeByAgent[.antigravity]?.map(\.key) == [childKey]
                 }
-                observation.cancel()
+                vm.runtime.onSnapshot = observation
                 precondition(!countedSeparately, "Capsule briefly counted the follow-up twice")
                 vm.clickCapsule(agent: .antigravity)
-                vm.pickedSession = rootKey
+                vm.selection = .selected(rootKey)
                 vm.clickCapsule(agent: .antigravity)
                 await waitFor("clicking the capsule closes an expanded parent row") { !vm.isPanelOpen }
                 vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .sessionEnd, sessionId: child))
                 vm.store.ingest(RawIncomingEvent(agent: .antigravity, type: .sessionEnd, sessionId: root))
             }
-            if let codexRoot = vm.environment["LIGHT_TEST_CODEX_PARENT"],
-               let codexChild = vm.environment["LIGHT_TEST_CODEX_CHILD"] {
+            if let codexRoot = vm.runtime.configuration.environment["LIGHT_TEST_CODEX_PARENT"],
+               let codexChild = vm.runtime.configuration.environment["LIGHT_TEST_CODEX_CHILD"] {
                 let rootKey = "codex::" + codexRoot
                 let childKey = "codex::" + codexChild
                 var countedCodexSeparately = false
-                let codexObs = vm.$sessionGroups.sink { groups in
-                    let keys = groups.map(\.id)
+                let codexObs = vm.runtime.onSnapshot
+                vm.runtime.onSnapshot = { [weak model = self.vm] snapshot in
+                    codexObs?(snapshot)
+                    let keys = model?.list.groups.map(\.id) ?? []
                     if keys.contains(rootKey) && keys.contains(childKey) { countedCodexSeparately = true }
                 }
                 vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: codexRoot, message: "Codex root"))
                 vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: codexChild, message: "Codex child"))
                 await waitFor("Codex child thread adopted as subagent without counting separately") {
-                    guard let rootSession = vm.sessions.first(where: { $0.key == rootKey }) else { return false }
+                    guard let rootSession = vm.list.visible.first(where: { $0.key == rootKey }) else { return false }
                     return rootSession.activeSubagentCount == 1 &&
                         rootSession.subagents?.first?.name == "Euler" &&
-                        vm.activeByAgent[.codex]?.count == 1
+                        vm.list.activeByAgent[.codex]?.count == 1
                 }
-                codexObs.cancel()
+                vm.runtime.onSnapshot = codexObs
                 precondition(!countedCodexSeparately, "Capsule briefly counted Codex subagent twice")
 
                 // Open panel and verify subagents aggregate row is collapsed by default and expands cleanly.
-                vm.pickedSession = rootKey
+                vm.selection = .selected(rootKey)
                 vm.openPanel()
                 await waitFor("subagents aggregate row visible") {
                     guard let p = dropdownPanel else { return false }
