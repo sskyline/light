@@ -39,6 +39,7 @@ struct SessionGroupView: View {
                     SessionRowView(vm: vm, session: child, shortID: labels[child.key], expanded: selected == child.key) {
                         vm.selection = .selected(selected == child.key ? group.id : child.key)
                     }
+                    .id(child.key)
                     .padding(.leading, 14)
                 }
                 if shouldFoldOlder {

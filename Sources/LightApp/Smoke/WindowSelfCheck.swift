@@ -363,6 +363,35 @@ extension FloatingWindows {
                     vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: id))
                 }
                 await waitFor("test chats are gone") { vm.list.visible.isEmpty && capsulePanel.frame.width == 56 }
+
+                // The first active session for one provider may be far below the fold.
+                let ids = (1...24).map { "list-" + String($0) }
+                for (index, id) in ids.enumerated() {
+                    vm.store.ingest(RawIncomingEvent(agent: .codex, type: .userPrompt, sessionId: id,
+                                                     cwd: "/tmp/light-demo", message: "检查任务进展 " + String(index + 1)))
+                }
+                vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .userPrompt, sessionId: "list-last",
+                                                 cwd: "/tmp/light-demo", message: "核对本次改动"))
+                await waitFor("all chats in the list") { vm.list.active.count == ids.count + 1 }
+                @MainActor func selectedRowVisible(_ key: String) -> Bool {
+                    guard vm.expandedSessionKey == key, let panel = dropdownPanel,
+                          let frame = smokeButton("session-toggle-" + key, in: panel)?.accessibilityFrame?(),
+                          let heading = smokeButton("session-list-heading", in: panel)?.accessibilityFrame?() else {
+                        return false
+                    }
+                    return !frame.isEmpty && panel.frame.contains(frame) && frame.maxY < heading.minY
+                }
+                vm.clickCapsule(agent: .claudeCode)
+                await waitFor("last row visible after a capsule click") { selectedRowVisible("claude-code::list-last") }
+                if let panel = dropdownPanel { capture("long-list", in: panel) }
+                vm.clickCapsule(agent: .codex)
+                await waitFor("first row visible after switching agents") { selectedRowVisible("codex::list-1") }
+                vm.closePanel()
+                for id in ids {
+                    vm.store.ingest(RawIncomingEvent(agent: .codex, type: .sessionEnd, sessionId: id))
+                }
+                vm.store.ingest(RawIncomingEvent(agent: .claudeCode, type: .sessionEnd, sessionId: "list-last"))
+                await waitFor("long list cleanup") { vm.list.visible.isEmpty && capsulePanel.frame.width == 56 }
             }
             FileHandle.standardOutput.write(Data("LIGHT_SMOKE_WIDTHS=56,\(singleWidth),\(twoAgentWidth),56\nLIGHT_SMOKE_UI_OK=1\n".utf8))
         }

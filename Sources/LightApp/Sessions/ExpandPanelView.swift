@@ -116,68 +116,82 @@ struct ExpandPanelView: View {
                     .accessibilityIdentifier("pin-warning")
             }
 
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !active.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(active) { group in
-                                SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !active.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(active) { group in
+                                    SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
+                                        .id(group.id)
+                                }
                             }
                         }
-                    }
 
-                    if vm.list.groups.isEmpty {
-                        Text("暂无活动会话")
-                            .font(.system(size: 12))
-                            .foregroundStyle(LightTheme.textDim)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-
-                    if !idle.isEmpty {
-                        VStack(alignment: .leading, spacing: 0) {
-                            if !active.isEmpty {
-                                Rectangle()
-                                    .fill(LightTheme.rule)
-                                    .frame(height: 1)
-                                    .padding(.bottom, 8)
-                            }
-
-                            Button {
-                                vm.showIdleSessions.toggle()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .rotationEffect(.degrees(vm.showIdleSessions ? 90 : 0))
-                                        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.showIdleSessions)
-                                    Text("空闲")
-                                        .font(.system(size: 12, weight: .regular))
-                                    Text("· \(idle.count)")
-                                        .font(.system(size: 11).monospacedDigit())
-                                        .foregroundStyle(LightTheme.textMuted)
-                                    Spacer()
-                                }
+                        if vm.list.groups.isEmpty {
+                            Text("暂无活动会话")
+                                .font(.system(size: 12))
                                 .foregroundStyle(LightTheme.textDim)
-                                .padding(.vertical, 4)
-                                .contentShape(Rectangle())
-                            }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
 
-                            if vm.showIdleSessions {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ForEach(idle) { group in
-                                        SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
-                                    }
+                        if !idle.isEmpty {
+                            VStack(alignment: .leading, spacing: 0) {
+                                if !active.isEmpty {
+                                    Rectangle()
+                                        .fill(LightTheme.rule)
+                                        .frame(height: 1)
+                                        .padding(.bottom, 8)
                                 }
-                                .padding(.top, 8)
+
+                                Button {
+                                    vm.showIdleSessions.toggle()
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .rotationEffect(.degrees(vm.showIdleSessions ? 90 : 0))
+                                            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: vm.showIdleSessions)
+                                        Text("空闲")
+                                            .font(.system(size: 12, weight: .regular))
+                                        Text("· \(idle.count)")
+                                            .font(.system(size: 11).monospacedDigit())
+                                            .foregroundStyle(LightTheme.textMuted)
+                                        Spacer()
+                                    }
+                                    .foregroundStyle(LightTheme.textDim)
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
+                                }
+
+                                if vm.showIdleSessions {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(idle) { group in
+                                            SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
+                                                .id(group.id)
+                                        }
+                                    }
+                                    .padding(.top, 8)
+                                }
                             }
                         }
+                    }
+                    .padding(.trailing, 2)
+                }
+                .frame(maxHeight: max(100, maxHeight - 64))
+                .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: vm.revealSessionKey, initial: true) { _, key in
+                    guard let key else { return }
+                    // Wait for the old detail row to collapse before revealing the new one.
+                    DispatchQueue.main.async {
+                        guard vm.revealSessionKey == key else { return }
+                        vm.revealSessionKey = nil
+                        guard vm.expandedSessionKey == key else { return }
+                        proxy.scrollTo(key, anchor: .top)
                     }
                 }
-                .padding(.trailing, 2)
             }
-            .frame(maxHeight: max(100, maxHeight - 64))
-            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16)
         .padding(.top, 15)
