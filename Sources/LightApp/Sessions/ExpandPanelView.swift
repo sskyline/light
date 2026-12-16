@@ -120,7 +120,7 @@ struct ExpandPanelView: View {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 12) {
                         if !active.isEmpty {
-                            VStack(alignment: .leading, spacing: 12) {
+                            LazyVStack(alignment: .leading, spacing: 12) {
                                 ForEach(active) { group in
                                     SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
                                         .id(group.id)
@@ -166,7 +166,7 @@ struct ExpandPanelView: View {
                                 }
 
                                 if vm.showIdleSessions {
-                                    VStack(alignment: .leading, spacing: 8) {
+                                    LazyVStack(alignment: .leading, spacing: 8) {
                                         ForEach(idle) { group in
                                             SessionGroupView(vm: vm, group: group, selected: selected, labels: labels)
                                                 .id(group.id)
