@@ -101,27 +101,22 @@ private extension ChildTask {
         case .subagentStart, .userPrompt:
             if state.endedAt != nil { state.startedAt = event.timestamp }
             state.status = .working
-            state.currentTool = nil
-            state.currentAction = nil
+            toolEvent = nil
             state.message = nil
             state.endedAt = nil
         case .toolUse, .approvalRequest:
             state.status = event.type == .toolUse ? .working : .waiting
             state.endedAt = nil
-            state.currentTool = event.tool ?? event.message
-            state.currentAction = ToolActivity.knownAction(tool: event.tool, message: event.message, toolTarget: event.toolTarget)
-                ?? ToolActivity.toolActivityLabel(event)
+            toolEvent = event
         case .toolResult:
             state.status = .working
             state.endedAt = nil
-            state.currentTool = nil
-            state.currentAction = nil
+            toolEvent = nil
         case .subagentStop, .stop, .interrupt, .sessionEnd:
             finish(at: event.timestamp)
         case .autoApprovalFailed, .error:
             state.status = event.type == .error ? .error : .autoApprovalFailed
-            state.currentTool = nil
-            state.currentAction = nil
+            toolEvent = nil
             state.message = event.message
             state.endedAt = event.timestamp
         case .notification, .sessionStart:

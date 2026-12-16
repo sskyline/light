@@ -173,7 +173,7 @@ struct SessionEngine: Sendable {
         if let deadline = session.doneDeadline, deadline <= now.uptime { session.doneDeadline = nil }
         if let deadline = session.activityDeadline, deadline <= now.uptime {
             session.turn.activity = nil
-            session.turn.currentTool = nil
+            session.turn.toolEvent = nil
             session.activityDeadline = nil
         }
         var expiredChild = false

@@ -38,7 +38,7 @@ public struct SessionTimeouts: Sendable {
 struct SessionTurn: Sendable {
     var identity = TurnIdentity()
     var activity: Activity?
-    var currentTool: String?
+    var toolEvent: LightEvent?
     var startedAt: String?
     var end: TurnEnd?
 
@@ -49,7 +49,7 @@ struct SessionTurn: Sendable {
 
     mutating func finish(_ type: TurnEnd.Kind, at timestamp: String) {
         activity = nil
-        currentTool = nil
+        toolEvent = nil
         end = TurnEnd(type: type, timestamp: timestamp)
     }
 }
@@ -57,12 +57,12 @@ struct SessionTurn: Sendable {
 struct ChildTask: Sendable {
     var state: SubagentState
     var turn = TurnIdentity()
+    var toolEvent: LightEvent?
     var deadline: TimeInterval?
 
     mutating func finish(at timestamp: String) {
         if !state.isFailure { state.status = .done }
-        state.currentTool = nil
-        state.currentAction = nil
+        toolEvent = nil
         if state.endedAt == nil { state.endedAt = timestamp }
         state.lastEventAt = timestamp
         deadline = nil
@@ -144,26 +144,5 @@ struct SessionRecord: Sendable {
             if !hasAlert { doneDeadline = now + timeouts.doneLingerSeconds }
         }
         if !active && !hasAlert && doneDeadline == nil { turn.startedAt = nil }
-    }
-
-    func snapshot() -> SessionState {
-        let ordered = children.isEmpty ? nil : Self.sortedChildren(children.values)
-        return SessionState(
-            key: key, agent: identity.agent, sessionId: identity.displayID, status: status,
-            pinned: isPinned ? true : nil, currentTool: turn.currentTool, lastPrompt: lastPrompt,
-            lastEventAt: lastEventAt, startedAt: turn.startedAt, turnEnd: active ? nil : turn.end,
-            unreadApprovals: unread.isEmpty ? nil : unread, subagents: ordered, recent: recent
-        )
-    }
-
-    private static func sortedChildren(_ children: Dictionary<String, ChildTask>.Values) -> [SubagentState] {
-        // Parse each date once, outside the comparison loop.
-        children.map { ($0.state, ISO8601Date.parse($0.state.lastEventAt) ?? .distantPast) }
-            .sorted { a, b in
-                let lhs = a.0.status.priority, rhs = b.0.status.priority
-                if lhs != rhs { return lhs < rhs }
-                if a.1 != b.1 { return a.1 > b.1 }
-                return a.0.id < b.0.id
-            }.map(\.0)
     }
 }

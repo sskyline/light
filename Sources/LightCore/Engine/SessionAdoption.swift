@@ -67,13 +67,12 @@ private extension SessionRecord {
         let failure = recent.first { $0.type == .error || $0.type == .autoApprovalFailed }
         let task = SubagentState(
             id: id, name: name ?? Validation.sanitizeSubagentName(lastPrompt), status: ownStatus,
-            currentTool: running ? turn.currentTool : nil,
-            currentAction: running ? ToolActivity.currentToolAction(snapshot()) : nil,
             message: ownStatus == .error || ownStatus == .autoApprovalFailed ? failure?.message : nil,
             startedAt: turn.startedAt ?? lastEventAt, lastEventAt: lastEventAt,
             endedAt: running ? nil : turn.end?.timestamp ?? lastEventAt
         )
         let interval = ownStatus == .waiting ? timeouts.staleWaitingSeconds : timeouts.subagentStaleWorkingSeconds
-        return ChildTask(state: task, turn: turn.identity, deadline: running ? min(activityDeadline ?? now + interval, now + interval) : nil)
+        return ChildTask(state: task, turn: turn.identity, toolEvent: running ? turn.toolEvent : nil,
+                         deadline: running ? min(activityDeadline ?? now + interval, now + interval) : nil)
     }
 }

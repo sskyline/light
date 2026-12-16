@@ -136,10 +136,10 @@ private extension SessionRecord {
             turn.end = nil
             doneDeadline = nil
             if turn.startedAt == nil { turn.startedAt = timestamp }
-            turn.currentTool = (event.type == .toolUse || event.type == .approvalRequest) ? event.tool ?? event.message : nil
+            turn.toolEvent = (event.type == .toolUse || event.type == .approvalRequest) ? event : nil
         case .autoApprovalFailed:
             turn.activity = nil
-            turn.currentTool = nil
+            turn.toolEvent = nil
             denialDeadline = now + timeouts.staleWaitingSeconds
             doneDeadline = nil
         case .stop:

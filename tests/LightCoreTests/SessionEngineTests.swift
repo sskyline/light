@@ -9,6 +9,7 @@ enum SessionEngineTests {
         ("Engine.zeroIdleIntervalDoesNotSpin", zeroIdleIntervalDoesNotSpin),
         ("Engine.waitingParentAndChildHaveIndependentDeadlines", waitingParentAndChildHaveIndependentDeadlines),
         ("Engine.replayAndTurnBoundaries", replayAndTurnBoundaries),
+        ("Engine.currentToolSurvivesLateAdoption", currentToolSurvivesLateAdoption),
         ("Engine.cyclicRelationshipsCannotDeleteRoot", cyclicRelationshipsCannotDeleteRoot)
     ]
 
@@ -19,6 +20,21 @@ enum SessionEngineTests {
 
     private static func event(_ type: EventType, child: String? = nil, turn: String? = nil) -> SessionInput {
         .hook(RawIncomingEvent(agent: .codex, type: type, sessionId: "root", subagentId: child, turnId: turn))
+    }
+
+    private static func currentToolSurvivesLateAdoption() throws {
+        var engine = SessionEngine()
+        let request = RawIncomingEvent(agent: .codex, type: .approvalRequest, sessionId: "child",
+                                       tool: "Read", toolTarget: "AppRuntime.swift")
+        _ = engine.reduce(.hook(request), at: time(0))
+        _ = engine.reduce(.adopt(child: "codex::child", parentID: "root", name: nil), at: time(1))
+        let row = try require(engine.sessions[key]?.snapshot())
+        try expectEqual(row.subagents?.first?.currentAction, "读取文件 · AppRuntime.swift")
+        try expectEqual(row.subagents?.first?.currentTool, "Read")
+        try expect(row.recent.isEmpty && row.currentTool == nil)
+        _ = engine.reduce(.deadline(key), at: time(60))
+        let finished = try require(engine.sessions[key]?.snapshot().subagents?.first)
+        try expect(finished.currentAction == nil && finished.currentTool == nil && !finished.isRunning)
     }
 
     private static func alertDeadlinesAreIndependentOfWork() throws {
