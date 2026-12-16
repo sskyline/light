@@ -40,8 +40,8 @@ public struct AntigravityConversationInfo: Sendable {
     public var isQuote = false
     public var relationshipKnown = false
 
-    public static func read(sessionID: String, geminiHome: String) -> Self {
-        var info = Self(title: SessionTitles.readAntigravitySessionTitle(sessionId: sessionID, geminiHome: geminiHome))
+    public static func read(sessionID: String, geminiHome: String, includeTitles: Bool = true) -> Self {
+        var info = Self(title: includeTitles ? SessionTitles.readAntigravitySessionTitle(sessionId: sessionID, geminiHome: geminiHome) : nil)
         guard Validation.isSessionUUID(sessionID) else { return info }
         for directory in ["antigravity", "antigravity-ide", "antigravity-cli"] {
             let path = URL(fileURLWithPath: geminiHome).appendingPathComponent(directory)
@@ -66,6 +66,7 @@ public struct AntigravityConversationInfo: Sendable {
             info.relationshipKnown = true
             if Validation.isSessionUUID(parent), parent.caseInsensitiveCompare(sessionID) != .orderedSame {
                 info.parentID = parent
+                guard includeTitles else { break }
                 // The first indexed user message identifies a quote more clearly than its generated title.
                 if var prompt = firstText("""
                     SELECT substr(user_body, 1, 240) FROM conversations_fts
@@ -84,7 +85,7 @@ public struct AntigravityConversationInfo: Sendable {
                     info.title = firstText("SELECT title FROM conversations_fts WHERE conversation_id = ? AND chunk_index = -1 LIMIT 1")
                 }
             }
-            if info.title?.isEmpty != false {
+            if includeTitles, info.title?.isEmpty != false {
                 info.title = firstText("SELECT title FROM conversation_summaries WHERE conversation_id = ?")
                 if info.title?.isEmpty == true { info.title = nil }
             }

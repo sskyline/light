@@ -1,7 +1,7 @@
 import Foundation
 
 /// A panel row and its visible follow-ups. Events and actions still belong to individual sessions.
-public struct SessionGroup: Identifiable {
+public struct SessionGroup: Identifiable, Sendable {
     public var id: String { root.key }
     public let root: SessionState
     public let children: [SessionState]

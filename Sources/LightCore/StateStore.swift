@@ -30,6 +30,7 @@ public final class StateStore: @unchecked Sendable {
     private var pendingPublish: DispatchWorkItem?
     private var lastPublishedAt: TimeInterval?
     private let pins = PinStorage()
+    private var coordinator: SessionCoordinator?
     private var changeHandler: (@Sendable (AppStateSnapshot) -> Void)?
     private var eventHandler: (@Sendable (LightEvent) -> Void)?
     let onLookupJoined: (@Sendable (String) -> Void)?
@@ -62,6 +63,46 @@ public final class StateStore: @unchecked Sendable {
 
     private static func now() -> SessionTime {
         SessionTime(wall: Date(), uptime: ProcessInfo.processInfo.systemUptime)
+    }
+
+    public func startMetadata(paths: AgentConfigPaths) {
+        startMetadata(reader: LocalMetadataReader(paths: paths))
+    }
+
+    func startMetadata(reader: any MetadataReading) {
+        queue.sync {
+            coordinator?.stop()
+            coordinator = SessionCoordinator(queue: queue, reader: reader) { [weak self] actions in
+                self?.applyMetadata(actions)
+            }
+            var initial = SessionChanges()
+            initial.touched = Set(engine.order)
+            coordinator?.observe(initial, sessions: engine.sessions)
+        }
+    }
+
+    public func setPanelTitlesVisible(_ visible: Bool) {
+        queue.async { [weak self] in self?.coordinator?.showTitles(visible) }
+    }
+
+    public func stopMetadata() {
+        queue.sync {
+            coordinator?.stop()
+            coordinator = nil
+        }
+    }
+
+    private func applyMetadata(_ actions: [SessionInput]) {
+        var batch = SessionChanges()
+        let now = Self.now()
+        for action in actions {
+            let change = engine.reduce(action, at: now)
+            batch.touched.formUnion(change.touched)
+            batch.removed.formUnion(change.removed)
+            batch.savePins = batch.savePins || change.savePins
+        }
+        batch.immediate = true
+        if batch.changed { apply(batch) } else { publish(immediate: true) }
     }
 
     public func getState() -> AppStateSnapshot {
@@ -155,6 +196,7 @@ public final class StateStore: @unchecked Sendable {
             timers.removeValue(forKey: key)?.item.cancel()
             destinations.entries.removeValue(forKey: key)
         }
+        coordinator?.observe(changes, sessions: engine.sessions)
         var save = changes.savePins
         if let host = changes.host, let record = engine.sessions[host.key],
            destinations.observe(host, identity: record.identity), record.isPinned { save = true }
@@ -191,7 +233,9 @@ public final class StateStore: @unchecked Sendable {
             state.jumpTarget = destinations.target(for: record)?.kind
             return state
         }.sorted { $0.status.priority < $1.status.priority }
-        return AppStateSnapshot(sessions: sessions, pinWarning: pins.warning)
+        var snapshot = AppStateSnapshot(sessions: sessions, pinWarning: pins.warning)
+        snapshot.metadata = coordinator?.values ?? [:]
+        return snapshot
     }
 
     func publish(immediate: Bool) {

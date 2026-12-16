@@ -4,15 +4,9 @@ import SwiftUI
 
 @MainActor
 final class LightViewModel: ObservableObject {
-    @Published var sessions: [SessionState] = [] {
-        didSet {
-            rebuildGroups()
-            fetchSessionMetadata()
-        }
-    }
+    @Published private(set) var list = SessionList(AppStateSnapshot())
     @Published private(set) var sessionGroups: [SessionGroup] = []
-    private var antigravityInfo: [String: AntigravityConversationInfo] = [:]
-    private var codexThreadInfo: [String: CodexThreadInfo] = [:]
+    private(set) var sessions: [SessionState] = []
     @Published var presence: PresenceState = PresenceState()
     @Published var serviceStatus: ServiceStatus = ServiceStatus(running: false, status: "正在启动", address: "127.0.0.1:51789")
     @Published private(set) var pinWarning: String?
@@ -26,7 +20,6 @@ final class LightViewModel: ObservableObject {
     @Published var diagnosticsError: String = ""
     @Published var isInstallingHooks: Bool = false
     @Published var showIdleSessions: Bool = true
-    @Published var titleCache: [String: String] = [:]
     @Published var openingSessionKey: String?
     @Published var jumpErrorByKey: [String: OpenSessionResponse] = [:]
 
@@ -54,11 +47,6 @@ final class LightViewModel: ObservableObject {
     private var lastFailure: JumpFailureRecord?
     private var lastInstall: InstallOutcome?
     private var openInFlight: Set<String> = []
-    private var titleLookupKey: String?
-    private var titleMisses: [String: TitleRetry] = [:]
-    private var titleRetryTask: Task<Void, Never>?
-    private var scheduledRetry: Date?
-
     let dataDir: String
     private(set) var port = LocalHTTPServer.defaultPort
     let smokeTest: Bool
@@ -89,75 +77,27 @@ final class LightViewModel: ObservableObject {
             },
             isDesktopInstalled: { presence.getState().isInstalled($0) }
         )
-        self.store.onStateChanged = { [weak self] snapshot in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.pinWarning = snapshot.pinWarning
-                self.sessions = snapshot.sessions
-                let keys = Set(snapshot.sessions.map(\.key))
-                self.titleMisses = self.titleMisses.filter { keys.contains($0.key) }
-                if self.titleCache.keys.contains(where: { !keys.contains($0) }) {
-                    self.titleCache = self.titleCache.filter { keys.contains($0.key) }
-                }
-                self.syncTickTimer()
-                if self.isPanelOpen {
-                    self.onPanelContentChanged?()
-                }
-            }
+        store.startMetadata(paths: configPaths)
+        store.onStateChanged = { [weak self] snapshot in
+            MainActor.assumeIsolated { self?.receive(snapshot) }
         }
     }
 
-    var visibleSessions: [SessionState] {
-        sessions.filter { session in
-            session.status != .idle ||
-            session.isPinned ||
-            session.hasSubagents ||
-            (session.unreadApprovals?.isEmpty == false) ||
-            session.recent.contains { $0.type != .sessionStart }
-        }
-    }
-
-    var activeSessions: [SessionState] {
-        visibleSessions.filter { $0.status != .idle }
-    }
-
-    private func rebuildGroups() {
+    private func receive(_ snapshot: AppStateSnapshot) {
+        sessions = snapshot.sessions
+        pinWarning = snapshot.pinWarning
+        list = SessionList(snapshot)
+        sessionGroups = list.groups
         let keys = Set(sessions.map(\.key))
-        antigravityInfo = antigravityInfo.filter { keys.contains($0.key) }
-        codexThreadInfo = codexThreadInfo.filter { keys.contains($0.key) }
-        let parents = antigravityInfo.compactMapValues { $0.parentID.map { "antigravity::" + $0.lowercased() } }
-        let knownParents = Set(parents.values)
-        // Wait for the first local lookup before counting a new Antigravity or Codex UUID session on its own.
-        // A lookup miss still shows the session while a late database row is retried.
-        let ready = visibleSessions.filter { session in
-            if session.agent == .antigravity {
-                return antigravityInfo[session.key] != nil ||
-                    knownParents.contains(session.key) ||
-                    store.getTitleSession(key: session.key) == nil
-            }
-            if session.agent == .codex {
-                return codexThreadInfo[session.key] != nil ||
-                    session.hasSubagents ||
-                    store.getTitleSession(key: session.key) == nil
-            }
-            return true
-        }
-        sessionGroups = SessionGroup.make(from: ready, parentKeys: parents)
+        jumpErrorByKey = jumpErrorByKey.filter { keys.contains($0.key) }
+        syncTickTimer()
+        if isPanelOpen { onPanelContentChanged?() }
     }
 
-    var activeByAgent: [AgentId: [SessionState]] {
-        var map: [AgentId: [SessionState]] = [:]
-        for group in sessionGroups where group.activity.status != .idle {
-            let session = group.activity
-            map[session.agent, default: []].append(session)
-        }
-        return map
-    }
-
-    var activeAgents: [AgentId] {
-        let grouped = activeByAgent
-        return AgentId.displayOrder.filter { grouped[$0] != nil }
-    }
+    var visibleSessions: [SessionState] { list.visible }
+    var activeSessions: [SessionState] { list.active }
+    var activeByAgent: [AgentId: [SessionState]] { list.activeByAgent }
+    var activeAgents: [AgentId] { list.activeAgents }
 
     var isMinimal: Bool { activeAgents.isEmpty }
 
@@ -165,9 +105,7 @@ final class LightViewModel: ObservableObject {
         activeSessions.first?.status ?? .idle
     }
 
-    var hasUnreadApprovals: Bool {
-        sessions.contains { $0.unreadApprovals?.isEmpty == false }
-    }
+    var hasUnreadApprovals: Bool { list.hasUnreadApprovals }
 
     var isReadOnly: Bool { serviceStatus.readOnly }
 
@@ -237,6 +175,7 @@ final class LightViewModel: ObservableObject {
         presenceWatcher.stop()
         httpServer?.stop()
         httpServer = nil
+        store.stopMetadata()
         store.suspendPersistence()
         if writerLockFD >= 0 {
             DirectoryLock.release(writerLockFD)
@@ -250,9 +189,7 @@ final class LightViewModel: ObservableObject {
         case .listening(let actualPort):
             guard server.isListening else { return }
             serviceStatus = ServiceStatus(running: true, status: "监听中", address: "127.0.0.1:\(actualPort)", readOnly: false)
-            let snapshot = store.getState()
-            sessions = snapshot.sessions
-            pinWarning = snapshot.pinWarning
+            receive(store.getState())
             if smokeTest {
                 FileHandle.standardOutput.write(Data("LIGHT_TEST_PORT=\(actualPort)\n".utf8))
             }
@@ -270,9 +207,7 @@ final class LightViewModel: ObservableObject {
             DirectoryLock.release(writerLockFD)
             writerLockFD = -1
         }
-        let snapshot = store.getState()
-        sessions = snapshot.sessions
-        pinWarning = snapshot.pinWarning
+        receive(store.getState())
         serviceStatus = ServiceStatus(
             running: false,
             status: "\(reason)，固定列表只读",
@@ -314,13 +249,13 @@ final class LightViewModel: ObservableObject {
             onPanelContentChanged?()
         }
         syncTickTimer()
-        fetchSessionMetadata()
+        store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
         refreshDesktopDestinations()
     }
 
     func openDiagnostics() {
         showingDiagnostics = true
-        fetchSessionMetadata()
+        store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
         refreshDiagnostics()
         let wasOpen = isPanelOpen
         isPanelOpen = true
@@ -335,14 +270,14 @@ final class LightViewModel: ObservableObject {
         codexTrustQuery?.cancel()
         showingDiagnostics = false
         onPanelContentChanged?()
-        fetchSessionMetadata()
+        store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
     }
 
     func closePanel() {
         guard isPanelOpen else { return }
         isPanelOpen = false
         codexTrustQuery?.cancel()
-        fetchSessionMetadata()
+        store.setPanelTitlesVisible(isPanelOpen && !showingDiagnostics)
         onPanelOpenChanged?(false)
         syncTickTimer()
     }
@@ -576,122 +511,7 @@ final class LightViewModel: ObservableObject {
 
     // MARK: - Titles & Timers
 
-    func title(for session: SessionState) -> String? {
-        let prompt = session.lastPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = titleCache[session.key] ?? prompt?.split(whereSeparator: \.isNewline).first.map(String.init)
-        guard session.agent == .antigravity else { return title }
-        if let info = antigravityInfo[session.key], info.parentID != nil {
-            let label = info.isQuote ? "引用追问" : "追问"
-            return title.map { "\(label) · \($0)" } ?? label
-        }
-        return title ?? "未命名会话"
-    }
-
-    private func fetchSessionMetadata() {
-        guard titleLookupKey == nil else { return }
-        let needsPanelTitles = isPanelOpen && !showingDiagnostics
-        let now = Date()
-        var earliest: Date?
-        for session in visibleSessions {
-            let key = session.key
-            let agMeta = antigravityInfo[key]
-            let codexMeta = codexThreadInfo[key]
-            let needsRelationship =
-                (session.agent == .antigravity && agMeta?.relationshipKnown != true &&
-                 (needsPanelTitles || session.status != .idle || agMeta == nil)) ||
-                (session.agent == .codex && codexMeta?.relationshipKnown != true &&
-                 (needsPanelTitles || session.status != .idle || codexMeta == nil))
-            guard needsRelationship || (needsPanelTitles && titleCache[key] == nil) else { continue }
-            guard let info = store.getTitleSession(key: key) else { continue }
-            if let miss = titleMisses[key], miss.after > now {
-                earliest = min(earliest ?? miss.after, miss.after)
-                continue
-            }
-            cancelTitleRetry()
-            titleLookupKey = key
-            let paths = configPaths
-            Task { [weak self] in
-                let (title, agMetadata, codexMetadata): (String?, AntigravityConversationInfo?, CodexThreadInfo?) = await Task.detached(priority: .utility) {
-                    switch info.agent {
-                    case .codex:
-                        let meta = CodexThreadInfo.read(threadId: info.id, codexHome: paths.codexDir)
-                        return (meta.title, nil, meta)
-                    case .claudeCode:
-                        return (SessionTitles.readClaudeSessionTitle(sessionId: info.id, claudeHome: paths.claudeDir), nil, nil)
-                    case .antigravity:
-                        let gemini = (paths.homeDir as NSString).appendingPathComponent(".gemini")
-                        let metadata = AntigravityConversationInfo.read(sessionID: info.id, geminiHome: gemini)
-                        return (metadata.title, metadata, nil)
-                    case .trae:
-                        return (nil, nil, nil)
-                    }
-                }.value
-                guard let self else { return }
-                titleLookupKey = nil
-                if store.getTitleSession(key: key) != nil {
-                    if let codexMetadata {
-                        switch codexMetadata.kind {
-                        case .subagent(let rootParentId, let name) where ("codex::" + rootParentId.lowercased()) != key:
-                            codexThreadInfo.removeValue(forKey: key)
-                            titleMisses.removeValue(forKey: key)
-                            titleCache.removeValue(forKey: key)
-                            store.adoptSessionAsSubagent(childKey: key, parentSessionId: rootParentId, name: name)
-                            fetchSessionMetadata()
-                            return
-                        case .internalOther:
-                            codexThreadInfo.removeValue(forKey: key)
-                            titleMisses.removeValue(forKey: key)
-                            titleCache.removeValue(forKey: key)
-                            store.ignoreSession(key: key)
-                            fetchSessionMetadata()
-                            return
-                        default:
-                            if codexMetadata.relationshipKnown || codexThreadInfo[key] == nil {
-                                codexThreadInfo[key] = CodexThreadInfo(
-                                    title: codexMetadata.title,
-                                    kind: .root,
-                                    relationshipKnown: codexMetadata.relationshipKnown
-                                )
-                                rebuildGroups()
-                            }
-                        }
-                    }
-                    if let agMetadata, agMetadata.relationshipKnown || antigravityInfo[key] == nil {
-                        antigravityInfo[key] = agMetadata
-                        rebuildGroups()
-                    }
-                    if let title { titleCache[key] = title }
-                    let relationshipStillUnknown =
-                        (agMetadata != nil && antigravityInfo[key]?.relationshipKnown != true) ||
-                        (codexMetadata != nil && codexThreadInfo[key]?.relationshipKnown != true)
-                    let missingNeededTitle = needsPanelTitles && titleCache[key] == nil
-                    if missingNeededTitle || relationshipStillUnknown {
-                        titleMisses[key] = TitleRetry(previous: titleMisses[key], now: Date())
-                    } else {
-                        titleMisses.removeValue(forKey: key)
-                    }
-                }
-                fetchSessionMetadata()
-            }
-            return
-        }
-        guard scheduledRetry != earliest else { return }
-        cancelTitleRetry()
-        guard let earliest else { return }
-        scheduledRetry = earliest
-        titleRetryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(max(0, earliest.timeIntervalSinceNow))) }
-            catch { return }
-            self?.scheduledRetry = nil
-            self?.fetchSessionMetadata()
-        }
-    }
-
-    private func cancelTitleRetry() {
-        titleRetryTask?.cancel()
-        titleRetryTask = nil
-        scheduledRetry = nil
-    }
+    func title(for session: SessionState) -> String? { list.title(for: session) }
 
     private func refreshDesktopDestinations() {
         for session in visibleSessions where session.agent == .claudeCode || session.agent == .codex {

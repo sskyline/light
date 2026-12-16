@@ -405,8 +405,10 @@ public struct SessionState: Codable, Equatable, Hashable, Identifiable, Sendable
 
 public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var sessions: [SessionState]
-
     public var pinWarning: String?
+    // Local titles and relationship hints are not part of the public HTTP response.
+    var metadata: [String: SessionMetadata] = [:]
+    private enum CodingKeys: CodingKey { case sessions, pinWarning }
 
     public init(sessions: [SessionState] = [], pinWarning: String? = nil) {
         self.sessions = sessions
