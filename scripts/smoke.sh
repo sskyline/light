@@ -48,7 +48,8 @@ APP_PID=$!
 
 PORT=""
 UI_OK=""
-for _ in $(seq 1 50); do
+# The UI check drives several animated transitions. Stop polling as soon as both markers arrive.
+for _ in $(seq 1 150); do
   if ! kill -0 "${APP_PID}" 2>/dev/null; then
     echo "FAIL: Light exited prematurely" >&2
     cat "${ERR_LOG}" >&2

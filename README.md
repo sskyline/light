@@ -18,4 +18,6 @@ make run
 
 点击菜单栏中的 Light 图标，选择「连接与诊断」即可一键接入 Hooks（将原生 `light-hook` 释放至 `~/Library/Application Support/Light/hooks/light-hook`，目标机器无需安装 Node.js）。展开桌面胶囊可查看工具活动和审批失败原因、固定会话或跳回原应用和终端。
 
+要在登录 macOS 后自动启动 Light，请从「应用程序」文件夹打开 Light，点击菜单栏中的 Light 图标，勾选「开机启动」。再次点击可关闭。如果菜单显示「需系统批准」，点击该项即可前往系统设置，允许 Light 在登录时打开。
+
 [接入 Hooks](docs/hooks.md) · [产品说明](docs/product.md) · [MIT 许可](LICENSE)

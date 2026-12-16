@@ -1,5 +1,6 @@
 import AppKit
 import LightCore
+import ServiceManagement
 import SwiftUI
 
 private final class CapsuleHostingView: NSHostingView<CapsuleView> {
@@ -85,7 +86,7 @@ struct LightMain {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let smokeTest = CommandLine.arguments.contains("--smoke-test")
     private let vm: LightViewModel
 
@@ -100,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var resizeTask: Task<Void, Never>?
 
     private var tray: NSStatusItem?
+    private var loginItem = LoginItem()
     private var menuLocation = CGPoint.zero
     private var selectedDisplayID: Int?
     private var selectedDisplayKey: String?
@@ -445,6 +447,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
 
         menu.addItem(.separator())
+        let login = menu.addItem(withTitle: "开机启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        login.target = self
+        login.toolTip = "登录 macOS 后自动启动 Light"
         menu.addItem(withTitle: "连接与诊断…", action: #selector(showDiagnostics), keyEquivalent: "").target = self
         menu.addItem(withTitle: "退出 Light", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q").target = NSApp
         tray?.menu = menu
@@ -452,6 +457,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func menuWillOpen(_ menu: NSMenu) {
         menuLocation = NSEvent.mouseLocation
+    }
+
+    // macOS owns the preference. It may change in System Settings while Light is running.
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleLaunchAtLogin) {
+            let status = loginItem.status()
+            item.state = status == .enabled ? .on : .off
+            item.title = status == .requiresApproval ? "开机启动（需系统批准）…" : "开机启动"
+        }
+        return true
+    }
+
+    private struct LoginItem {
+        var status: () -> SMAppService.Status = { SMAppService.mainApp.status }
+        var register: () throws -> Void = { try SMAppService.mainApp.register() }
+        var unregister: () throws -> Void = { try SMAppService.mainApp.unregister() }
+        var openSettings: () -> Void = { SMAppService.openSystemSettingsLoginItems() }
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            switch loginItem.status() {
+            case .enabled:
+                try loginItem.unregister()
+            case .requiresApproval:
+                loginItem.openSettings()
+            default:
+                try loginItem.register()
+                if loginItem.status() == .requiresApproval { loginItem.openSettings() }
+            }
+        } catch {
+            if loginItem.status() == .requiresApproval {
+                loginItem.openSettings()
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "无法更改开机启动设置"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "打开登录项设置")
+            alert.addButton(withTitle: "取消")
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn { loginItem.openSettings() }
+        }
     }
 
     @objc private func toggleCapsuleVisibility() {
@@ -621,6 +669,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func runSmokeSelfCheck() {
+        // Exercise the real menu action without changing this user's login items.
+        var status = SMAppService.Status.notRegistered
+        var openedSettings = false
+        loginItem = LoginItem(status: { status }, register: { status = .enabled },
+                              unregister: { status = .notRegistered }, openSettings: { openedSettings = true })
+        guard let menu = tray?.menu, let item = menu.item(withTitle: "开机启动"),
+              let action = item.action, action == #selector(toggleLaunchAtLogin),
+              item.target === self else { fatalError("Login menu item missing") }
+        menu.update()
+        precondition(item.state == .off)
+        NSApp.sendAction(action, to: item.target, from: item)
+        menu.update()
+        precondition(item.state == .on)
+        NSApp.sendAction(action, to: item.target, from: item)
+        menu.update()
+        precondition(item.state == .off && !openedSettings)
+        status = .requiresApproval
+        menu.update()
+        NSApp.sendAction(action, to: item.target, from: item)
+        precondition(item.state == .off && openedSettings && status == .requiresApproval)
+
         // Ignore unrelated desktop clicks while this instance drives its own windows.
         ignoreBlurUntil = .distantFuture
         Task { @MainActor in
