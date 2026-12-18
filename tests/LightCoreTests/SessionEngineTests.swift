@@ -10,7 +10,9 @@ enum SessionEngineTests {
         ("Engine.waitingParentAndChildHaveIndependentDeadlines", waitingParentAndChildHaveIndependentDeadlines),
         ("Engine.replayAndTurnBoundaries", replayAndTurnBoundaries),
         ("Engine.currentToolSurvivesLateAdoption", currentToolSurvivesLateAdoption),
-        ("Engine.cyclicRelationshipsCannotDeleteRoot", cyclicRelationshipsCannotDeleteRoot)
+        ("Engine.cyclicRelationshipsCannotDeleteRoot", cyclicRelationshipsCannotDeleteRoot),
+        ("Engine.toolAndNonToolWorkingDeadlines", toolAndNonToolWorkingDeadlines),
+        ("Engine.midTurnPromptPreservesTurnStart", midTurnPromptPreservesTurnStart)
     ]
 
     private static let key = "codex::root"
@@ -50,11 +52,11 @@ enum SessionEngineTests {
         _ = engine.reduce(.deadline(key), at: time(62))
         try expectEqual(engine.sessions[key]?.status, .working)
         try expectEqual(engine.sessions[key]?.unread.count, 1)
-        _ = engine.reduce(.deadline(key), at: time(244))
+        _ = engine.reduce(.deadline(key), at: time(724))
         try expectEqual(engine.sessions[key]?.status, .idle)
         try expect(engine.sessions[key]?.nextDeadline == nil)
-        _ = engine.reduce(.edit(.acknowledge(key: key, approvalIDs: nil)), at: time(300))
-        _ = engine.reduce(.deadline(key), at: time(3900))
+        _ = engine.reduce(.edit(.acknowledge(key: key, approvalIDs: nil)), at: time(780))
+        _ = engine.reduce(.deadline(key), at: time(4380))
         try expect(engine.sessions.isEmpty)
     }
 
@@ -81,8 +83,8 @@ enum SessionEngineTests {
     private static func zeroIdleIntervalDoesNotSpin() throws {
         var engine = SessionEngine(timeouts: SessionTimeouts(idleGCSeconds: 0))
         _ = engine.reduce(event(.userPrompt), at: time(1))
-        try expectEqual(engine.sessions[key]?.nextDeadline, 241)
-        _ = engine.reduce(.deadline(key), at: time(241))
+        try expectEqual(engine.sessions[key]?.nextDeadline, 301)
+        _ = engine.reduce(.deadline(key), at: time(301))
         try expect(engine.sessions.isEmpty)
     }
 
@@ -139,5 +141,84 @@ enum SessionEngineTests {
         _ = engine.reduce(.adopt(child: key, parentID: "child", name: nil), at: time(3))
         try expectEqual(engine.order, [key])
         try expectEqual(engine.sessions[key]?.children.count, 1)
+    }
+
+    private static func toolAndNonToolWorkingDeadlines() throws {
+        var engine = SessionEngine()
+        let start = time(0)
+        _ = engine.reduce(event(.userPrompt, turn: "A"), at: start)
+        try expectEqual(engine.sessions[key]?.nextDeadline, 300)
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+
+        // Tool in flight extends the working timeout to 12 minutes.
+        _ = engine.reduce(event(.toolUse, turn: "A"), at: time(10))
+        try expectEqual(engine.sessions[key]?.nextDeadline, 730)
+        _ = engine.reduce(.deadline(key), at: time(310))
+        try expectEqual(engine.sessions[key]?.status, .working)
+
+        // Tool completion switches back to the 5-minute non-tool timeout.
+        _ = engine.reduce(event(.toolResult, turn: "A"), at: time(400))
+        try expectEqual(engine.sessions[key]?.nextDeadline, 700)
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+
+        // Exceeding the 12-minute tool timeout drops to idle without losing the turn's origin start time.
+        _ = engine.reduce(event(.toolUse, turn: "A"), at: time(500))
+        _ = engine.reduce(.deadline(key), at: time(1220))
+        try expectEqual(engine.sessions[key]?.status, .idle)
+        try expect(engine.sessions[key]?.turn.startedAt == nil)
+
+        // When the long tool eventually returns, the original turn start time is restored.
+        _ = engine.reduce(event(.toolResult, turn: "A"), at: time(1300))
+        try expectEqual(engine.sessions[key]?.status, .working)
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+
+        // An explicit Stop clears the preserved start time once the turn finishes.
+        _ = engine.reduce(event(.stop, turn: "A"), at: time(1400))
+        _ = engine.reduce(.deadline(key), at: time(1408))
+        try expectEqual(engine.sessions[key]?.status, .idle)
+        try expect(engine.sessions[key]?.turn.startedAt == nil)
+        try expect(engine.sessions[key]?.turn.suspendedStartedAt == nil)
+    }
+
+    private static func midTurnPromptPreservesTurnStart() throws {
+        var engine = SessionEngine()
+        func prompt(_ agent: AgentId, _ session: String, _ text: String, turn: String? = nil) -> SessionInput {
+            .hook(RawIncomingEvent(agent: agent, type: .userPrompt, sessionId: session, turnId: turn, message: text))
+        }
+
+        let start = time(0)
+        _ = engine.reduce(prompt(.codex, "root", "initial", turn: "A"), at: start)
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+
+        // Same-turn steer with matching turnId keeps startedAt and updates lastPrompt.
+        _ = engine.reduce(prompt(.codex, "root", "follow-up", turn: "A"), at: time(60))
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+        try expectEqual(engine.sessions[key]?.lastPrompt, "follow-up")
+
+        // Untagged steer while active keeps startedAt and must not retire turn A.
+        _ = engine.reduce(prompt(.codex, "root", "async answer", turn: nil), at: time(90))
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+        try expectEqual(engine.sessions[key]?.lastPrompt, "async answer")
+        _ = engine.reduce(event(.toolUse, turn: "A"), at: time(100))
+        try expectEqual(engine.sessions[key]?.nextDeadline, 820)
+
+        // Same-turn steer arriving after a stale timeout restores the original turn start time.
+        _ = engine.reduce(.deadline(key), at: time(820))
+        try expectEqual(engine.sessions[key]?.status, .idle)
+        _ = engine.reduce(prompt(.codex, "root", "steer after timeout", turn: "A"), at: time(850))
+        try expectEqual(engine.sessions[key]?.status, .working)
+        try expectEqual(engine.sessions[key]?.turn.startedAt, start.timestamp)
+
+        // A genuinely new turnId resets startedAt.
+        let nextTurn = time(900)
+        _ = engine.reduce(prompt(.codex, "root", "new task", turn: "B"), at: nextTurn)
+        try expectEqual(engine.sessions[key]?.turn.startedAt, nextTurn.timestamp)
+
+        // Claude Code has no Interrupt hook or turnId, so a new prompt while active still starts fresh.
+        let claudeKey = "claude-code::c1"
+        _ = engine.reduce(prompt(.claudeCode, "c1", "first"), at: time(0))
+        let second = time(50)
+        _ = engine.reduce(prompt(.claudeCode, "c1", "second"), at: second)
+        try expectEqual(engine.sessions[claudeKey]?.turn.startedAt, second.timestamp)
     }
 }

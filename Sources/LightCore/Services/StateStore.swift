@@ -12,6 +12,7 @@ public final class StateStore: @unchecked Sendable {
     public static let doneLingerSeconds = Timeouts.default.doneLingerSeconds
     public static let errorLingerSeconds = Timeouts.default.errorLingerSeconds
     public static let staleWorkingSeconds = Timeouts.default.staleWorkingSeconds
+    public static let staleToolWorkingSeconds = Timeouts.default.staleToolWorkingSeconds
     public static let staleWaitingSeconds = Timeouts.default.staleWaitingSeconds
     public static let subagentStaleWorkingSeconds = Timeouts.default.subagentStaleWorkingSeconds
     public static let idleGCSeconds = Timeouts.default.idleGCSeconds

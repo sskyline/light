@@ -38,8 +38,13 @@ struct TurnIdentity: Sendable {
         return Validation.isSessionUUID(value) ? value.lowercased() : value
     }
 
+    func matches(_ rawID: String?) -> Bool {
+        guard let id, let next = Self.normalize(rawID) else { return false }
+        return id == next
+    }
+
     func repeatsStart(_ rawID: String?) -> Bool {
-        sawStart && id != nil && id == Self.normalize(rawID)
+        sawStart && matches(rawID)
     }
 
     mutating func close() {

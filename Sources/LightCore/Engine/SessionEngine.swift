@@ -186,7 +186,14 @@ struct SessionEngine: Sendable {
             session.lastEventAt = now.timestamp
             session.reconcileChildren(wasActive: wasActive, at: now.timestamp, now: now.uptime, timeouts: timeouts)
         }
-        if session.status == .idle { session.turn.startedAt = nil }
+        if session.status == .idle {
+            if session.turn.end == nil {
+                session.turn.suspendedStartedAt = session.turn.startedAt ?? session.turn.suspendedStartedAt
+            } else {
+                session.turn.suspendedStartedAt = nil
+            }
+            session.turn.startedAt = nil
+        }
         if let deadline = session.gcDeadline, deadline <= now.uptime {
             if session.status == .idle, !session.isPinned, session.unread.isEmpty {
                 remove(key, changes: &changes)

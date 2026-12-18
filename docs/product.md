@@ -150,7 +150,7 @@ Light 支持六种会话状态：
 | 当前状态 | 无新事件后的动作 |
 |---|---|
 | `waiting` / `auto_approval_failed` | 60 秒后转为 `idle` |
-| `working` | 4 分钟后转为 `idle` |
+| `working` | 非工具执行 5 分钟后、工具执行中 12 分钟后转为 `idle`（同轮未结束时保留原计时起点） |
 | `done` | 8 秒后转为 `idle` |
 | `error` | 5 秒后转为 `idle` |
 | `idle` | 未固定会话在最后活动 1 小时后删除；已固定会话免自动清理 |
@@ -315,7 +315,7 @@ Antigravity Hooks ─┘        127.0.0.1          │              │
 3. `tool_use` 显示工具，`tool_result` 清空工具但保持 `working`。
 4. `approval_request` 进入 `waiting`，60 秒无事件后回到 `idle`。
 5. `stop` 显示 `done` 8 秒，`error` 显示 5 秒，然后回到 `idle`。
-6. `working` 4 分钟无事件后回到 `idle`，空闲会话在最后一次活动 1 小时后删除。
+6. `working` 非工具执行 5 分钟无事件、工具执行中 12 分钟无事件后回到 `idle`（同轮未结束前收到后续事件恢复原计时起点），空闲会话在最后一次活动 1 小时后删除。
 7. `session_end` 立即删除会话；后续事件可以重新创建它。
 8. 非法 Agent、非法事件类型和超过 32 KiB 的请求被拒绝。
 

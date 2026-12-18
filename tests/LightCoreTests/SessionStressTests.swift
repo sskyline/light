@@ -67,7 +67,8 @@ enum SessionStressTests {
             return Int((seed >> 32) % UInt64(count))
         }
         var engine = SessionEngine(timeouts: .init(doneLingerSeconds: 3, errorLingerSeconds: 1, staleWorkingSeconds: 12,
-                                                  staleWaitingSeconds: 4, subagentStaleWorkingSeconds: 7, idleGCSeconds: 24))
+                                                  staleToolWorkingSeconds: 20, staleWaitingSeconds: 4,
+                                                  subagentStaleWorkingSeconds: 7, idleGCSeconds: 24))
         var seen = Set<AgentStatus>()
         for step in 0..<3000 {
             let agent = AgentId.displayOrder[pick(4)]

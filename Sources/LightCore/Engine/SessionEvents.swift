@@ -26,7 +26,13 @@ extension SessionEngine {
         // A retried Hook must not reopen a finished turn or clear its outstanding alerts.
         if startsTurn, session.lastPrompt == event.message, session.turn.identity.repeatsStart(raw.turnId) { return }
         if event.type == .sessionStart { session.turn = SessionTurn() }
-        guard session.turn.identity.accept(raw.turnId, starting: startsTurn) else { return }
+        // Mid-turn steer or async input answers share the active Codex turn and must keep its original timer.
+        let sameTurnPrompt: Bool = {
+            guard startsTurn, session.turn.end == nil else { return false }
+            if session.turn.identity.matches(raw.turnId) { return true }
+            return event.agent == .codex && session.active && (raw.turnId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }()
+        guard session.turn.identity.accept(raw.turnId, starting: startsTurn && !sameTurnPrompt) else { return }
         // Some Codex children emit tool events under a finished parent. Only a prompt restarts it.
         if event.agent == .codex, session.turn.end != nil,
            event.type.isToolEvent || event.type == .approvalRequest { return }
@@ -62,7 +68,8 @@ extension SessionEngine {
         changes.event = event
 
         session.lastEventAt = timestamp
-        session.applyMainEvent(event, continuation: internalPrompt, at: now.uptime, timeouts: timeouts)
+        session.applyMainEvent(event, continuation: internalPrompt, preservesTurnStart: sameTurnPrompt,
+                               at: now.uptime, timeouts: timeouts)
         session.scheduleGC(at: now.uptime, timeouts: timeouts)
         let urgent = !event.type.isToolEvent && event.type != .notification && event.type != .sessionStart
         put(session, changes: &changes, immediate: urgent)
@@ -117,7 +124,8 @@ private extension SessionRecord {
         gcDeadline = nil
     }
 
-    mutating func applyMainEvent(_ event: LightEvent, continuation: Bool, at now: TimeInterval, timeouts: SessionTimeouts) {
+    mutating func applyMainEvent(_ event: LightEvent, continuation: Bool, preservesTurnStart: Bool = false,
+                                 at now: TimeInterval, timeouts: SessionTimeouts) {
         let timestamp = event.timestamp
         switch event.type {
         case .sessionStart:
@@ -129,13 +137,17 @@ private extension SessionRecord {
             if event.type == .userPrompt && !continuation {
                 children = children.filter { $0.value.state.isRunning }
                 clearAlerts()
-                turn.startedAt = timestamp
+                if !preservesTurnStart {
+                    turn.startedAt = timestamp
+                    turn.suspendedStartedAt = nil
+                }
                 lastPrompt = event.message
             }
             turn.activity = event.type == .approvalRequest ? .waiting : .working
             turn.end = nil
             doneDeadline = nil
-            if turn.startedAt == nil { turn.startedAt = timestamp }
+            if turn.startedAt == nil { turn.startedAt = turn.suspendedStartedAt ?? timestamp }
+            turn.suspendedStartedAt = nil
             turn.toolEvent = (event.type == .toolUse || event.type == .approvalRequest) ? event : nil
         case .autoApprovalFailed:
             turn.activity = nil

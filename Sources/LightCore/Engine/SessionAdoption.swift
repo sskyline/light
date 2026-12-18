@@ -68,7 +68,7 @@ private extension SessionRecord {
         let task = SubagentState(
             id: id, name: name ?? Validation.sanitizeSubagentName(lastPrompt), status: ownStatus,
             message: ownStatus == .error || ownStatus == .autoApprovalFailed ? failure?.message : nil,
-            startedAt: turn.startedAt ?? lastEventAt, lastEventAt: lastEventAt,
+            startedAt: turn.startedAt ?? turn.suspendedStartedAt ?? lastEventAt, lastEventAt: lastEventAt,
             endedAt: running ? nil : turn.end?.timestamp ?? lastEventAt
         )
         let interval = ownStatus == .waiting ? timeouts.staleWaitingSeconds : timeouts.subagentStaleWorkingSeconds

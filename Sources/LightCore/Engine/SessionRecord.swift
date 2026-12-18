@@ -12,6 +12,7 @@ public struct SessionTimeouts: Sendable {
     public var doneLingerSeconds: TimeInterval
     public var errorLingerSeconds: TimeInterval
     public var staleWorkingSeconds: TimeInterval
+    public var staleToolWorkingSeconds: TimeInterval
     public var staleWaitingSeconds: TimeInterval
     public var subagentStaleWorkingSeconds: TimeInterval
     public var idleGCSeconds: TimeInterval
@@ -19,7 +20,8 @@ public struct SessionTimeouts: Sendable {
     public init(
         doneLingerSeconds: TimeInterval = 8,
         errorLingerSeconds: TimeInterval = 5,
-        staleWorkingSeconds: TimeInterval = 4 * 60,
+        staleWorkingSeconds: TimeInterval = 5 * 60,
+        staleToolWorkingSeconds: TimeInterval = 12 * 60,
         staleWaitingSeconds: TimeInterval = 60,
         subagentStaleWorkingSeconds: TimeInterval = 4 * 60,
         idleGCSeconds: TimeInterval = 60 * 60
@@ -27,6 +29,7 @@ public struct SessionTimeouts: Sendable {
         self.doneLingerSeconds = doneLingerSeconds
         self.errorLingerSeconds = errorLingerSeconds
         self.staleWorkingSeconds = staleWorkingSeconds
+        self.staleToolWorkingSeconds = staleToolWorkingSeconds
         self.staleWaitingSeconds = staleWaitingSeconds
         self.subagentStaleWorkingSeconds = subagentStaleWorkingSeconds
         self.idleGCSeconds = idleGCSeconds
@@ -40,6 +43,7 @@ struct SessionTurn: Sendable {
     var activity: Activity?
     var toolEvent: LightEvent?
     var startedAt: String?
+    var suspendedStartedAt: String?
     var end: TurnEnd?
 
     enum Activity: Sendable {
@@ -50,6 +54,7 @@ struct SessionTurn: Sendable {
     mutating func finish(_ type: TurnEnd.Kind, at timestamp: String) {
         activity = nil
         toolEvent = nil
+        suspendedStartedAt = nil
         end = TurnEnd(type: type, timestamp: timestamp)
     }
 }
@@ -128,21 +133,32 @@ struct SessionRecord: Sendable {
     mutating func updateActivityDeadline(at now: TimeInterval, timeouts: SessionTimeouts) {
         switch turn.activity {
         case .waiting: activityDeadline = now + timeouts.staleWaitingSeconds
-        case .working: activityDeadline = now + timeouts.staleWorkingSeconds
+        case .working:
+            let interval = turn.toolEvent != nil ? timeouts.staleToolWorkingSeconds : timeouts.staleWorkingSeconds
+            activityDeadline = now + interval
         case nil: activityDeadline = nil
         }
     }
 
     mutating func reconcileChildren(wasActive: Bool, at timestamp: String, now: TimeInterval, timeouts: SessionTimeouts) {
         if active {
-            if turn.startedAt == nil { turn.startedAt = timestamp }
+            if turn.startedAt == nil { turn.startedAt = turn.suspendedStartedAt ?? timestamp }
+            turn.suspendedStartedAt = nil
             doneDeadline = nil
             // Child progress keeps a working parent alive, but cannot extend a pending approval.
-            if turn.activity == .working { activityDeadline = now + timeouts.staleWorkingSeconds }
+            if turn.activity == .working { updateActivityDeadline(at: now, timeouts: timeouts) }
         } else if wasActive {
             turn.end = TurnEnd(type: errorDeadline == nil ? .stop : .error, timestamp: timestamp)
+            turn.suspendedStartedAt = nil
             if !hasAlert { doneDeadline = now + timeouts.doneLingerSeconds }
         }
-        if !active && !hasAlert && doneDeadline == nil { turn.startedAt = nil }
+        if !active && !hasAlert && doneDeadline == nil {
+            if turn.end == nil {
+                turn.suspendedStartedAt = turn.startedAt ?? turn.suspendedStartedAt
+            } else {
+                turn.suspendedStartedAt = nil
+            }
+            turn.startedAt = nil
+        }
     }
 }
